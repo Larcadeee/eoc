@@ -1,8 +1,8 @@
 // src/pages/supervisor/SupervisorDashboard.jsx
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 export default function SupervisorDashboard() {
   const navigate = useNavigate();
@@ -82,13 +82,19 @@ export default function SupervisorDashboard() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={signOut}
-            className="self-start sm:self-auto px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold rounded-lg text-slate-700 shadow-sm transition-colors"
-          >
-            Sign Out
-          </button>
+          <div className="flex items-center gap-3">
+            <Link to="/disaster-operations"
+              className="self-start sm:self-auto px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold rounded-lg text-slate-700 shadow-sm transition-colors">
+              Historical Records
+            </Link>
+            <button
+              type="button"
+              onClick={signOut}
+              className="self-start sm:self-auto px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold rounded-lg text-slate-700 shadow-sm transition-colors"
+            >
+              Sign Out
+            </button>
+          </div>
         </header>
 
         {statusMsg.text && (

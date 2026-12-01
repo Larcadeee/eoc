@@ -40,6 +40,13 @@ dist-ssr
 .env.development
 .env.local
 
+# Confidential historical disaster datasets and generated import artifacts
+/src/data/Historical Data/
+
+# Private schema/mapping files generated for the historical-data import
+/disaster_operations_schema.sql
+/DISASTER_OPERATIONS_IMPORT.md
+
 # Editor & OS files
 .vscode/*
 !.vscode/extensions.json

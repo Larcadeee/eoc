@@ -16,6 +16,7 @@ import EncoderDashboard from './pages/encoder/EncoderDashboard';
 import WeatherDashboard from './pages/weather/WeatherDashboard';
 import SitRepWorkspace from './pages/encoder/SitRepWorkspace';
 import ViewerDashboard from './pages/viewer/ViewerDashboard';
+import DisasterOperationsPage from './pages/DisasterOperationsPage';
 
 // Layout: Conditionally renders AdminSidebar ONLY for the ADMIN role
 function AppLayout() {
@@ -171,6 +172,14 @@ export default function App() {
               </ProtectedRoute>
             } />
 
+            <Route
+              path="/disaster-operations"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN', 'SUPERVISOR', 'ENCODER', 'VIEWER']}>
+                  <DisasterOperationsPage />
+                </ProtectedRoute>
+              }
+            />
 
             {/* 4. Weather & Hazards Monitoring - Accessible to all authorized roles */}
             <Route

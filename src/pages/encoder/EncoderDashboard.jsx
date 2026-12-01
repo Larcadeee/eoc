@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { BUTUAN_BARANGAYS } from '../../data/ButuanBarangays';
 import { createVersionSnapshot } from '../../services/sitrepAuditService';
 
@@ -177,6 +177,10 @@ export default function EncoderDashboard() {
           </div>
 
           <div className="flex items-center gap-3">
+            <Link to="/disaster-operations"
+              className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold rounded-lg text-slate-700 shadow-sm transition-colors">
+              Historical Records
+            </Link>
             {/* Strictly only visible for CDRRMD, Supervisor, or Admin */}
             {canCreateDisaster && (
               <button

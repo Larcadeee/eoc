@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
+import { Link } from 'react-router-dom';
 
 export default function ViewerDashboard() {
   const { profile, signOut } = useAuth();
@@ -85,6 +86,10 @@ export default function ViewerDashboard() {
             </p>
           </div>
           <div className="flex items-center gap-3">
+            <Link to="/disaster-operations"
+              className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-xs font-semibold rounded-lg text-slate-700 shadow-sm transition-colors">
+              Historical Records
+            </Link>
             <button
               onClick={loadPublicData}
               className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-xs font-semibold rounded-lg text-slate-700 transition-colors"
