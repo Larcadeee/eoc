@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { BUTUAN_BARANGAYS } from '../data/ButuanBarangays';
+import DisasterOperationDetailsModal from '../components/disasterOperations/DisasterOperationDetailsModal';
 import {
   CATEGORY_TYPES,
   DEFAULT_DATA,
@@ -71,11 +72,13 @@ const CATEGORY_FIELDS = {
   ],
   SUSPENSION: [
     ['classification_of_suspension', 'Classification of Suspension'],
+    ['date_of_suspension', 'Date of Suspension', 'date'],
     ['date_of_resumption', 'Date of Resumption', 'date'],
     ['reference', 'Reference']
   ],
   INTERRUPTION: [
     ['kind_of_interruption', 'Kind of Interruption'],
+    ['date_of_interruption', 'Date of Interruption', 'date'],
     ['date_restored', 'Date Restored', 'date'],
     ['provider', 'Provider']
   ],
@@ -108,8 +111,9 @@ function displayValue(value) {
 export default function DisasterOperationsPage() {
   const { user, profile } = useAuth();
   const role = (profile?.role || '').toUpperCase();
-  const canEdit = role !== 'VIEWER';
-  const canDelete = role === 'ADMIN';
+  const activeProfile = profile?.status === 'ACTIVE';
+  const canEdit = activeProfile && ['ADMIN', 'SUPERVISOR', 'ENCODER'].includes(role);
+  const canDelete = activeProfile && role === 'ADMIN';
   const [records, setRecords] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -131,6 +135,9 @@ export default function DisasterOperationsPage() {
   const [form, setForm] = useState(() => blankForm(CATEGORY_TYPES[0]));
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [selectedOperation, setSelectedOperation] = useState(null);
+  const [editorContext, setEditorContext] = useState(null);
 
   const loadRecords = useCallback(async () => {
     setLoading(true);
@@ -181,19 +188,47 @@ export default function DisasterOperationsPage() {
   };
 
   const openNewRecord = () => {
+    setEditorContext(null);
     setEditingRecord(null);
     setForm(blankForm(CATEGORY_TYPES[0]));
     setFormError('');
     setEditorOpen(true);
   };
 
-  const openEditRecord = (record) => {
+  const openEditRecord = (record, refreshDetails = null, readOnly = false) => {
     setEditingRecord(record);
+    setEditorContext(refreshDetails ? {
+      eventId: selectedOperation?.disaster_event_id || null,
+      refreshDetails,
+      readOnly
+    } : null);
     setForm({
       disaster_operations: record.disaster_operations || '',
       date_of_incident: record.date_of_incident || '',
       category: record.category,
       data: { ...DEFAULT_DATA[record.category], ...record.data }
+    });
+    setFormError('');
+    setEditorOpen(true);
+  };
+
+  const openRelatedNewRecord = (category, refreshDetails) => {
+    if (!selectedOperation?.disaster_event_id) {
+      setNotice({ type: 'error', text: 'This record is not linked to a Disaster Operation event, so related records cannot be added.' });
+      return;
+    }
+    const operation = selectedOperation;
+    setEditingRecord(null);
+    setEditorContext({
+      eventId: operation.disaster_event_id,
+      refreshDetails,
+      readOnly: false
+    });
+    setForm({
+      disaster_operations: operation.disaster_operations || '',
+      date_of_incident: operation.date_of_incident || '',
+      category,
+      data: { ...DEFAULT_DATA[category] }
     });
     setFormError('');
     setEditorOpen(true);
@@ -220,12 +255,13 @@ export default function DisasterOperationsPage() {
 
   const handleSave = async (event) => {
     event.preventDefault();
+    if (savingRef.current) return;
     const validation = validateDisasterOperationsData(form.data, form.category);
     if (!form.disaster_operations.trim()) {
       setFormError('Disaster Operations is required.');
       return;
     }
-    if (!form.date_of_incident) {
+    if (!form.date_of_incident && !editorContext) {
       setFormError('Date of incident is required.');
       return;
     }
@@ -242,6 +278,7 @@ export default function DisasterOperationsPage() {
     }
 
     setSaving(true);
+    savingRef.current = true;
     setFormError('');
     try {
       const record = { ...form, data: normalizedData };
@@ -249,23 +286,32 @@ export default function DisasterOperationsPage() {
         await updateDisasterOperationsRecord(editingRecord.id, record, user?.id);
         setNotice({ type: 'success', text: 'Record updated successfully.' });
       } else {
-        await createDisasterOperationsRecord(record, user?.id);
+        await createDisasterOperationsRecord(record, user?.id, editorContext?.eventId || null);
         setNotice({ type: 'success', text: 'Record created successfully.' });
       }
       setEditorOpen(false);
+      const savedContext = editorContext;
+      setEditorContext(null);
+      if (savedContext) {
+        savedContext.refreshDetails();
+      }
       await loadRecords();
     } catch (error) {
       setFormError(error.message || 'Unable to save this record.');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
-  const handleDelete = async (record) => {
-    if (!window.confirm('Delete this disaster operation record? This cannot be undone.')) return;
+  const handleDelete = async (record, refreshDetails = null) => {
+    if (!window.confirm('Delete this related record only? The main Disaster Operation and its other records will not be deleted. This cannot be undone.')) return;
     try {
       await deleteDisasterOperationsRecord(record.id);
       setNotice({ type: 'success', text: 'Record deleted successfully.' });
+      if (refreshDetails) {
+        refreshDetails();
+      }
       if (records.length === 1 && page > 0) setPage((current) => current - 1);
       else await loadRecords();
     } catch (error) {
@@ -273,10 +319,15 @@ export default function DisasterOperationsPage() {
     }
   };
 
-  const renderField = ([key, label, type = 'text']) => {
+  const renderField = ([key, label, type = 'text'], readOnly = false) => {
+    const rawValue = form.data[key] ?? '';
+    const inputType = type === 'date' && rawValue && !/^\d{4}-\d{2}-\d{2}$/.test(String(rawValue))
+      ? 'text'
+      : type;
     const commonProps = {
       id: `data-${key}`,
-      value: form.data[key] ?? '',
+      disabled: readOnly,
+      value: rawValue,
       onChange: (event) => updateDataField(key, event.target.value),
       className: 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100'
     };
@@ -297,7 +348,7 @@ export default function DisasterOperationsPage() {
         ) : type === 'textarea' ? (
           <textarea {...commonProps} rows="3" />
         ) : (
-          <input {...commonProps} type={type} step={type === 'number' ? 'any' : undefined} />
+          <input {...commonProps} type={inputType} step={type === 'number' ? 'any' : undefined} />
         )}
       </label>
     );
@@ -440,7 +491,16 @@ export default function DisasterOperationsPage() {
                   {records.map((record) => (
                     <tr key={record.id} className="align-top hover:bg-slate-50/70">
                       <td className="whitespace-nowrap px-4 py-3 text-slate-600">{record.date_of_incident || '—'}</td>
-                      <td className="max-w-[200px] px-4 py-3 font-semibold text-slate-800">{record.disaster_operations}</td>
+                      <td className="max-w-[200px] px-4 py-3 font-semibold text-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedOperation(record)}
+                          className="text-left hover:text-blue-700 hover:underline"
+                          aria-label={`View details for ${record.disaster_operations}`}
+                        >
+                          {record.disaster_operations}
+                        </button>
+                      </td>
                       <td className="px-4 py-3">
                         <span className="rounded-full bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700">
                           {CATEGORIES[record.category] || record.category}
@@ -491,6 +551,23 @@ export default function DisasterOperationsPage() {
         </section>
       </div>
 
+      {selectedOperation && (
+        <DisasterOperationDetailsModal
+          key={selectedOperation.id}
+          operation={selectedOperation}
+          categories={CATEGORIES}
+          categoryFields={CATEGORY_FIELDS}
+          canEdit={canEdit}
+          canDelete={canDelete}
+          notice={notice}
+          onDismissNotice={() => setNotice(null)}
+          onAddRecord={openRelatedNewRecord}
+          onEditRecord={openEditRecord}
+          onDeleteRecord={handleDelete}
+          onClose={() => setSelectedOperation(null)}
+        />
+      )}
+
       {editorOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-6" role="presentation">
           <section role="dialog" aria-modal="true" aria-labelledby="editor-title"
@@ -499,11 +576,11 @@ export default function DisasterOperationsPage() {
               <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-5 py-4">
                 <div>
                   <h2 id="editor-title" className="text-lg font-bold text-slate-900">
-                    {editingRecord ? 'Edit operation record' : 'Add operation record'}
+                    {editorContext?.readOnly ? 'View operation record' : editingRecord ? 'Edit operation record' : 'Add operation record'}
                   </h2>
                   <p className="mt-1 text-xs text-slate-500">Enter the incident details and category-specific information.</p>
                 </div>
-                <button type="button" onClick={() => setEditorOpen(false)} aria-label="Close"
+                <button type="button" onClick={() => { setEditorOpen(false); setEditorContext(null); }} aria-label="Close"
                   className="rounded-md px-2 text-xl leading-none text-slate-500 hover:bg-slate-100">×</button>
               </div>
               <div className="space-y-5 p-5">
@@ -511,18 +588,19 @@ export default function DisasterOperationsPage() {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <label>
                     <span className="text-xs font-semibold text-slate-700">Disaster Operations <span className="text-red-600">*</span></span>
-                    <input required value={form.disaster_operations} onChange={(event) => updateFormField('disaster_operations', event.target.value)}
+                    <input required readOnly={Boolean(editorContext)} disabled={editorContext?.readOnly}
+                      value={form.disaster_operations} onChange={(event) => updateFormField('disaster_operations', event.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </label>
                   <label>
-                    <span className="text-xs font-semibold text-slate-700">Date of Incident <span className="text-red-600">*</span></span>
-                    <input required type="date" value={form.date_of_incident}
+                    <span className="text-xs font-semibold text-slate-700">Date of Incident {!editorContext && <span className="text-red-600">*</span>}</span>
+                    <input required={!editorContext} disabled={editorContext?.readOnly} type="date" value={form.date_of_incident}
                       onChange={(event) => updateFormField('date_of_incident', event.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
                   </label>
                   <label className="sm:col-span-2">
                     <span className="text-xs font-semibold text-slate-700">Category</span>
-                    <select value={form.category} onChange={(event) => handleCategoryChange(event.target.value)}
+                    <select disabled={Boolean(editorContext)} value={form.category} onChange={(event) => handleCategoryChange(event.target.value)}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
                       {CATEGORY_TYPES.map((category) => <option key={category} value={category}>{CATEGORIES[category]}</option>)}
                     </select>
@@ -533,23 +611,25 @@ export default function DisasterOperationsPage() {
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <label className="sm:col-span-2">
                       <span className="text-xs font-semibold text-slate-700">Barangay</span>
-                      <select value={form.data.barangay || ''} onChange={(event) => updateDataField('barangay', event.target.value)}
+                      <select disabled={editorContext?.readOnly} value={form.data.barangay || ''} onChange={(event) => updateDataField('barangay', event.target.value)}
                         className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm">
                         <option value="">Select barangay</option>
                         {BUTUAN_BARANGAYS.map((barangay) => <option key={barangay} value={barangay}>{barangay}</option>)}
                       </select>
                     </label>
-                    {selectedFields.map(renderField)}
+                    {selectedFields.map((field) => renderField(field, editorContext?.readOnly))}
                   </div>
                 </div>
               </div>
               <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4">
-                <button type="button" onClick={() => setEditorOpen(false)}
+                <button type="button" onClick={() => { setEditorOpen(false); setEditorContext(null); }}
                   className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700">Cancel</button>
-                <button type="submit" disabled={saving}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
-                  {saving ? 'Saving…' : editingRecord ? 'Save changes' : 'Create record'}
-                </button>
+                {!editorContext?.readOnly && (
+                  <button type="submit" disabled={saving}
+                    className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60">
+                    {saving ? 'Saving…' : 'Save record'}
+                  </button>
+                )}
               </div>
             </form>
           </section>

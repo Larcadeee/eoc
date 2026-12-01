@@ -40,6 +40,21 @@ const SEARCH_FIELDS = Object.values(DEFAULT_DATA)
   .flatMap((fields) => Object.keys(fields))
   .filter((field, index, fields) => fields.indexOf(field) === index);
 
+function getYearAndMonth(record) {
+  const date = record.date_of_incident || '';
+  const monthValue = record.data.month;
+  const parsedMonth = Number(monthValue) || (
+    typeof monthValue === 'string'
+      ? new Date(`${monthValue} 1, 2000`).getMonth() + 1
+      : null
+  );
+
+  return {
+    year: Number(date.slice(0, 4)) || Number(record.data.year) || null,
+    month: Number(date.slice(5, 7)) || (parsedMonth > 0 ? parsedMonth : null)
+  };
+}
+
 function throwOnError(error, operation) {
   if (error) {
     console.error(`${operation}:`, error);
@@ -111,17 +126,49 @@ export async function getDisasterOperationsById(id) {
   return data;
 }
 
-export async function createDisasterOperationsRecord(record, userId) {
+export async function getDisasterOperationDetails(eventId) {
+  if (!eventId) return null;
+
+  const { data: event, error: eventError } = await supabase
+    .from('disaster_events')
+    .select('*')
+    .eq('id', eventId)
+    .single();
+  throwOnError(eventError, 'Error fetching disaster operation');
+
+  const { data: records, error: recordsError } = await supabase
+    .from('disaster_operations')
+    .select('*')
+    .eq('disaster_event_id', eventId)
+    .order('category')
+    .order('date_of_incident', { ascending: false, nullsFirst: false })
+    .order('created_at', { ascending: false });
+  throwOnError(recordsError, 'Error fetching related disaster operation records');
+
+  return { event, records: records || [] };
+}
+
+export async function createDisasterOperationsRecord(record, userId, eventId = null) {
+  const payload = {
+    disaster_operations: record.disaster_operations,
+    date_of_incident: record.date_of_incident || null,
+    category: record.category,
+    data: { ...DEFAULT_DATA[record.category], ...record.data },
+    created_by: userId,
+    updated_by: userId
+  };
+
+  if (eventId) {
+    payload.disaster_event_id = eventId;
+    const { year, month } = getYearAndMonth(record);
+    payload.year = year;
+    payload.month = month;
+    payload.hazard_type = record.hazard_type || record.data.type_of_hazard_in_drrm || null;
+  }
+
   const { data, error } = await supabase
     .from('disaster_operations')
-    .insert({
-      disaster_operations: record.disaster_operations,
-      date_of_incident: record.date_of_incident,
-      category: record.category,
-      data: { ...DEFAULT_DATA[record.category], ...record.data },
-      created_by: userId,
-      updated_by: userId
-    })
+    .insert(payload)
     .select()
     .single();
   throwOnError(error, 'Error creating disaster operation record');
@@ -129,13 +176,17 @@ export async function createDisasterOperationsRecord(record, userId) {
 }
 
 export async function updateDisasterOperationsRecord(id, updates, userId) {
+  const { year, month } = getYearAndMonth(updates);
   const { data, error } = await supabase
     .from('disaster_operations')
     .update({
       disaster_operations: updates.disaster_operations,
-      date_of_incident: updates.date_of_incident,
+      date_of_incident: updates.date_of_incident || null,
       category: updates.category,
       data: { ...DEFAULT_DATA[updates.category], ...updates.data },
+      year,
+      month,
+      hazard_type: updates.data.type_of_hazard_in_drrm || null,
       updated_by: userId
     })
     .eq('id', id)
