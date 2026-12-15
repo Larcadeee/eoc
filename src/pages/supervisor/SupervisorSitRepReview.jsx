@@ -312,7 +312,7 @@ export default function SupervisorSitRepReview() {
         <div className="space-y-4">
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm print:hidden">
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-800">SitRep PDF Preview</h2>
+              <div className="flex items-center gap-2" />
               <div className="flex items-center gap-2">
                 {pdfError && (
                   <span className="text-xs text-rose-600">Error: {pdfError}</span>

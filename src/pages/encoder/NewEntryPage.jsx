@@ -1,5 +1,5 @@
 // src/pages/encoder/NewEntryPage.jsx
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { BUTUAN_BARANGAYS } from '../../data/ButuanBarangays';
@@ -10,6 +10,7 @@ import {
   SEVERITY_STYLES,
   createIncidentReport
 } from '../../services/reportWorkspaceService';
+import { supabase } from '../../services/supabase/client';
 
 const FIELD_CLASS =
   'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
@@ -24,14 +25,35 @@ export default function NewEntryPage() {
   const [hazardType, setHazardType] = useState('FLOOD');
   const [location, setLocation] = useState('');
   const [summary, setSummary] = useState('');
+  const [sitrepNumber, setSitrepNumber] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
+  const [nextReportNumber, setNextReportNumber] = useState(null);
 
   const userDept = profile?.department || 'CDRRMD';
   const canCreateDisaster =
     userDept === 'CDRRMD' ||
     profile?.role === 'ADMIN' ||
     profile?.role === 'SUPERVISOR';
+
+  // Fetch the next available report number on mount
+  useState(() => {
+    const fetchNextNumber = async () => {
+      try {
+        const { data: latestReport } = await supabase
+          .from('situation_reports')
+          .select('report_number')
+          .order('report_number', { ascending: false })
+          .limit(1);
+        const next = (latestReport?.[0]?.report_number || 0) + 1;
+        setNextReportNumber(next);
+        setSitrepNumber(String(next));
+      } catch (err) {
+        console.warn('Could not fetch next report number:', err);
+      }
+    };
+    fetchNextNumber();
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -40,6 +62,12 @@ export default function NewEntryPage() {
     const trimmedTitle = title.trim();
     if (!trimmedTitle) {
       setError('An incident title is required.');
+      return;
+    }
+
+    const reportNum = Number(sitrepNumber);
+    if (!sitrepNumber.trim() || Number.isNaN(reportNum) || reportNum < 1) {
+      setError('A valid SitRep number is required.');
       return;
     }
 
@@ -55,7 +83,8 @@ export default function NewEntryPage() {
         location,
         summary,
         user,
-        profile
+        profile,
+        reportNumber: reportNum
       });
 
       navigate(`/sitrep/${report.id}`);
@@ -129,6 +158,33 @@ export default function NewEntryPage() {
                 {!title.trim() && (
                   <span className="mt-1 block text-[11px] font-medium text-rose-600">
                     A title is required before the workspace can be created.
+                  </span>
+                )}
+              </label>
+
+              <label className="sm:col-span-2 lg:col-span-3">
+                <span className="text-xs font-semibold text-slate-700">
+                  SitRep Number <span className="text-rose-600">*</span>
+                </span>
+                <input
+                  type="number"
+                  required
+                  disabled={creating}
+                  min="1"
+                  step="1"
+                  placeholder="e.g. 1, 2, 3..."
+                  value={sitrepNumber}
+                  onChange={(event) => setSitrepNumber(event.target.value)}
+                  className={FIELD_CLASS}
+                />
+                {nextReportNumber !== null && (
+                  <span className="mt-1 block text-[11px] text-slate-400">
+                    Next automatic number: {nextReportNumber}
+                  </span>
+                )}
+                {!sitrepNumber.trim() && (
+                  <span className="mt-1 block text-[11px] font-medium text-rose-600">
+                    A valid SitRep number is required.
                   </span>
                 )}
               </label>

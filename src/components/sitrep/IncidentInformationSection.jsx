@@ -1,5 +1,4 @@
 // src/components/sitrep/IncidentInformationSection.jsx
-import React from 'react';
 import { BUTUAN_BARANGAYS } from '../../data/ButuanBarangays';
 import {
   HAZARD_TYPES,
@@ -20,9 +19,6 @@ export default function IncidentInformationSection({ value, onChange, readOnly, 
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/60 px-4 py-3 sm:px-5">
         <div>
           <h2 className="text-base font-bold text-slate-900">Section 1. Incident information</h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Identifies this report across the Disaster Operations module.
-          </p>
         </div>
         <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-mono text-[10px] font-bold text-slate-600">
           Report #{reportNumber}
@@ -49,6 +45,24 @@ export default function IncidentInformationSection({ value, onChange, readOnly, 
               A title is required before the inputs can be saved.
             </span>
           )}
+        </label>
+
+        <label className="sm:col-span-2 lg:col-span-3">
+          <span className="text-xs font-semibold text-slate-700">
+            SitRep Number <span className="text-rose-600">*</span>
+          </span>
+          <input
+            id={fieldId('report-number')}
+            type="number"
+            required
+            disabled={readOnly}
+            min="1"
+            step="1"
+            placeholder="e.g. 1, 2, 3..."
+            value={value.reportNumber || ''}
+            onChange={(event) => onChange({ reportNumber: Number(event.target.value) || null })}
+            className={FIELD_CLASS}
+          />
         </label>
 
         <label>

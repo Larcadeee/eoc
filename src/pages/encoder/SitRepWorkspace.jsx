@@ -1,18 +1,16 @@
 // src/pages/encoder/SitRepWorkspace.jsx
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
 import IncidentCasesTable from '../../components/sitrep/IncidentCasesTable';
 import ReportVersionSection from '../../components/sitrep/ReportVersionSection';
 import IncidentInformationSection from '../../components/sitrep/IncidentInformationSection';
-import ReportOperationsCard from '../../components/sitrep/ReportOperationsCard';
 import DepartmentDataSection from '../../components/sitrep/DepartmentDataSection';
 import SitRepPdfPreview from '../../components/sitrep/SitRepPdfPreview';
 import { logTransaction, createVersionSnapshot } from '../../services/sitrepAuditService';
 import {
   reportTypeLabel,
-  stageStyle,
   syncDisasterOperations
 } from '../../services/reportWorkspaceService';
 import { upsertIncidentData } from '../../services/incidentDataService';
@@ -37,6 +35,7 @@ export default function SitRepWorkspace() {
   const [saving, setSaving] = useState(false);
   const [activeTab, setActiveTab] = useState('INPUTS');
   const [statusMsg, setStatusMsg] = useState({ text: '', type: '' });
+  const [showActionsMenu, setShowActionsMenu] = useState(false);
 
   // The incident fields shown in Inputs and stored on incidents + situation_reports.
   const [incidentForm, setIncidentForm] = useState({
@@ -45,7 +44,8 @@ export default function SitRepWorkspace() {
     severity: 'MODERATE',
     hazardType: 'OTHER',
     location: '',
-    summary: ''
+    summary: '',
+    reportNumber: null
   });
 
   const casesRef = useRef([]);
@@ -60,13 +60,84 @@ export default function SitRepWorkspace() {
   const [pdfGenerating, setPdfGenerating] = useState(false);
   const [pdfError, setPdfError] = useState(null);
 
-  useEffect(() => {
-    return () => {
-      if (pdfBlobUrl) {
-        URL.revokeObjectURL(pdfBlobUrl);
+  // Historical PDF state (for version history)
+  const [historicalPdfUrl, setHistoricalPdfUrl] = useState(null);
+  const [historicalPdfVersion, setHistoricalPdfVersion] = useState(null);
+
+  // Object URLs are owned here and revoked only on unmount or replacement.
+  const pdfBlobUrlRef = useRef(null);
+  const historicalPdfUrlRef = useRef(null);
+
+  useEffect(() => () => {
+    if (pdfBlobUrlRef.current) {
+      URL.revokeObjectURL(pdfBlobUrlRef.current);
+      pdfBlobUrlRef.current = null;
+    }
+    if (historicalPdfUrlRef.current) {
+      URL.revokeObjectURL(historicalPdfUrlRef.current);
+      historicalPdfUrlRef.current = null;
+    }
+  }, []);
+
+  const handleGeneratePdf = useCallback(async () => {
+    if (!sitrep) return;
+    setPdfGenerating(true);
+    setPdfError(null);
+    try {
+      const pdfBytes = await generateSitRepPdf(sitrep, entries, profile || user);
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
       }
-    };
-  }, [pdfBlobUrl]);
+      pdfBlobUrlRef.current = url;
+      setPdfBlobUrl(url);
+
+      // Regenerating means "show the current document", so drop any
+      // historical preview and release its URL.
+      if (historicalPdfUrlRef.current) {
+        URL.revokeObjectURL(historicalPdfUrlRef.current);
+        historicalPdfUrlRef.current = null;
+      }
+      setHistoricalPdfUrl(null);
+      setHistoricalPdfVersion(null);
+    } catch (err) {
+      console.error('PDF generation error:', err);
+      setPdfError(err.message);
+      setStatusMsg({ text: `PDF generation failed: ${err.message}`, type: 'error' });
+    } finally {
+      setPdfGenerating(false);
+    }
+  }, [sitrep, entries, profile, user]);
+
+  const clearHistoricalPdf = useCallback(() => {
+    if (historicalPdfUrlRef.current) {
+      URL.revokeObjectURL(historicalPdfUrlRef.current);
+      historicalPdfUrlRef.current = null;
+    }
+    setHistoricalPdfUrl(null);
+    setHistoricalPdfVersion(null);
+    setPdfError(null);
+    // No current document in memory yet (for example the user opened the
+    // Version tab before Preview) — build one so "Back to Current" works.
+    if (!pdfBlobUrlRef.current) {
+      handleGeneratePdf();
+    }
+  }, [handleGeneratePdf]);
+
+  const handleLoadHistoricalPdf = useCallback((url, versionNumber) => {
+    if (!url) return;
+    // The parent takes ownership of the URL handed over by the version list.
+    if (historicalPdfUrlRef.current && historicalPdfUrlRef.current !== url) {
+      URL.revokeObjectURL(historicalPdfUrlRef.current);
+    }
+    historicalPdfUrlRef.current = url;
+    setHistoricalPdfUrl(url);
+    setHistoricalPdfVersion(versionNumber);
+    setPdfError(null);
+    setActiveTab('PREVIEW');
+  }, []);
 
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
@@ -86,7 +157,8 @@ export default function SitRepWorkspace() {
         severity: (incident.severity || 'MODERATE').toUpperCase(),
         hazardType: (incident.incident_type || 'OTHER').toUpperCase(),
         location: incident.location || '',
-        summary: rep.summary || incident.description || ''
+        summary: rep.summary || incident.description || '',
+        reportNumber: rep.report_number
       });
 
       const { data: caseRows } = await supabase
@@ -200,6 +272,7 @@ export default function SitRepWorkspace() {
       .from('situation_reports')
       .update({
         report_type: incidentForm.reportType,
+        report_number: incidentForm.reportNumber,
         summary: incidentForm.summary || null,
         last_updated_by: user?.id,
         updated_at: new Date().toISOString()
@@ -317,7 +390,6 @@ export default function SitRepWorkspace() {
       });
 
       const sync = await syncDisasterOperations(id);
-      await refreshPreview();
       setStatusMsg({
         text: sync.ok
           ? 'All inputs saved and Disaster Operations updated.'
@@ -365,7 +437,9 @@ export default function SitRepWorkspace() {
           submitted_at: new Date().toISOString()
         },
         user,
-        profile
+        profile,
+        entries: entriesRef.current,
+        sitrep
       });
 
       await supabase
@@ -446,7 +520,9 @@ export default function SitRepWorkspace() {
           approved_at: new Date().toISOString()
         },
         user,
-        profile
+        profile,
+        entries: entriesRef.current,
+        sitrep
       });
 
       await supabase
@@ -468,30 +544,6 @@ export default function SitRepWorkspace() {
       setSaving(false);
     }
   };
-
-  const handleGeneratePdf = useCallback(async () => {
-    if (!sitrep) return;
-    setPdfGenerating(true);
-    setPdfError(null);
-    try {
-      const pdfBytes = await generateSitRepPdf(sitrep, entries, profile || user);
-      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      
-      if (pdfBlobUrl) {
-        URL.revokeObjectURL(pdfBlobUrl);
-      }
-      
-      setPdfBlobUrl(url);
-      setStatusMsg({ text: 'PDF generated successfully', type: 'success' });
-    } catch (err) {
-      console.error('PDF generation error:', err);
-      setPdfError(err.message);
-      setStatusMsg({ text: `PDF generation failed: ${err.message}`, type: 'error' });
-    } finally {
-      setPdfGenerating(false);
-    }
-  }, [sitrep, entries, profile, user, pdfBlobUrl]);
 
   const handleTabChange = async (nextTab) => {
     setActiveTab(nextTab);
@@ -534,67 +586,90 @@ export default function SitRepWorkspace() {
               ← Back to desk
             </button>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-800">
-                {reportLabel}
-              </span>
               <h1 className="truncate text-xl font-bold text-slate-900">
                 {incidentForm.title || incident.title || 'Untitled incident'}
               </h1>
               <span className="rounded border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-bold text-blue-800">
                 v{sitrep.current_version || 1}
               </span>
-              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${stageStyle(stage)}`}>
-                {stage.replace('_', ' ')}
-              </span>
             </div>
-            <p className="mt-1 text-xs text-slate-500">
-              {reportLabel} #{sitrep.report_number} · Severity <strong className="text-slate-700">{incidentForm.severity}</strong>
-              {incidentForm.location && (
-                <> · Location <strong className="text-slate-700">{incidentForm.location}</strong></>
-              )}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSaveDraft}
-              disabled={saving || readOnly}
-              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {saving ? 'Saving...' : 'Save inputs'}
-            </button>
-
-            {stage !== 'APPROVED' && (
+            <div className="relative" id="actions-menu">
               <button
                 type="button"
-                onClick={handleSubmitForReview}
-                disabled={saving || readOnly}
-                className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => setShowActionsMenu(!showActionsMenu)}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
+                aria-expanded={showActionsMenu}
+                aria-haspopup="true"
               >
-                Submit for review →
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" />
+                </svg>
               </button>
-            )}
-
+              {showActionsMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-10"
+                    onClick={() => setShowActionsMenu(false)}
+                    aria-hidden="true"
+                  />
+                  <div className="absolute right-0 mt-2 w-48 rounded-lg border border-slate-200 bg-white shadow-lg z-20">
+                    <div className="py-1">
+                      <button
+                        type="button"
+                        onClick={handleSaveDraft}
+                        disabled={saving || readOnly}
+                        className="w-full px-4 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {saving ? 'Saving...' : 'Save inputs'}
+                      </button>
+                      {stage !== 'APPROVED' && (
+                        <button
+                          type="button"
+                          onClick={handleSubmitForReview}
+                          disabled={saving || readOnly}
+                          className="w-full px-4 py-2 text-left text-xs font-semibold text-blue-600 hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          Submit for review
+                        </button>
+                      )}
+                      {isSupervisor && stage !== 'APPROVED' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleReturnForCorrection}
+                            disabled={saving}
+                            className="w-full px-4 py-2 text-left text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            Return for correction
+                          </button>
+                          <hr className="my-1 border-slate-200" />
+                          <button
+                            type="button"
+                            onClick={handleApproveReport}
+                            disabled={saving}
+                            className="w-full px-4 py-2 text-left text-xs font-semibold text-emerald-600 hover:bg-emerald-50 disabled:opacity-50"
+                          >
+                            Approve
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
             {isSupervisor && stage !== 'APPROVED' && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleReturnForCorrection}
-                  disabled={saving}
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50"
-                >
-                  Return for correction
-                </button>
-                <button
-                  type="button"
-                  onClick={handleApproveReport}
-                  disabled={saving}
-                  className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  Approve report
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={handleApproveReport}
+                disabled={saving}
+                className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Approve
+              </button>
             )}
           </div>
         </header>
@@ -621,11 +696,6 @@ export default function SitRepWorkspace() {
             {statusMsg.text}
           </div>
         )}
-
-        <ReportOperationsCard
-          sitrepId={id}
-          onOpenOperations={() => navigate('/disaster-operations')}
-        />
 
         {/* Workspace navigation - hidden on print */}
         <nav aria-label="Workspace sections" className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm print:hidden">
@@ -690,37 +760,71 @@ export default function SitRepWorkspace() {
         {/* 2. Preview - PDF Preview */}
         {activeTab === 'PREVIEW' && (
           <div className="space-y-4">
-            {pdfBlobUrl ? (
+            {pdfBlobUrl || historicalPdfUrl ? (
               <>
                 <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm print:hidden">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-lg font-bold text-slate-800">SitRep PDF Preview</h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {historicalPdfVersion && (
+                        <span className="text-xs font-medium text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
+                          Viewing Version {historicalPdfVersion} (Historical)
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       {pdfError && (
                         <span className="text-xs text-rose-600">Error: {pdfError}</span>
                       )}
+                      {historicalPdfVersion && (
+                        <button
+                          type="button"
+                          onClick={clearHistoricalPdf}
+                          className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-800 underline"
+                        >
+                          Back to Current
+                        </button>
+                      )}
                       <button
+                        type="button"
                         onClick={handleGeneratePdf}
                         disabled={pdfGenerating}
                         className="px-3 py-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 underline"
                       >
-                        Regenerate PDF
+                        {pdfGenerating ? 'Generating...' : 'Regenerate Current PDF'}
                       </button>
                     </div>
                   </div>
                 </div>
                 <SitRepPdfPreview
-                  pdfUrl={pdfBlobUrl}
+                  pdfUrl={historicalPdfUrl || pdfBlobUrl}
+                  fileName={`SitRep_v${historicalPdfVersion || sitrep.current_version || 1}.pdf`}
                   className="h-[700px]"
                   onError={(err) => setPdfError(err.message)}
+                  onLoad={() => setPdfError(null)}
                 />
               </>
             ) : (
               <div className="flex items-center justify-center h-96 bg-white border border-slate-200 rounded-xl">
-                <div className="flex flex-col items-center gap-4 text-slate-600">
-                  <div className="animate-spin rounded-full h-10 w-10 border-3 border-blue-600 border-t-transparent" />
-                  <p className="text-sm font-medium">Generating PDF preview...</p>
-                  {pdfGenerating && <p className="text-xs text-slate-500">Please wait...</p>}
+                <div className="flex flex-col items-center gap-3 text-slate-600">
+                  {pdfGenerating ? (
+                    <>
+                      <div className="animate-spin rounded-full h-10 w-10 border-3 border-blue-600 border-t-transparent" />
+                      <p className="text-sm font-medium">Generating PDF preview...</p>
+                      <p className="text-xs text-slate-500">Please wait...</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm font-medium">No current PDF loaded</p>
+                      {pdfError && <p className="text-xs text-rose-600">Error: {pdfError}</p>}
+                      <button
+                        type="button"
+                        onClick={handleGeneratePdf}
+                        className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                      >
+                        Generate Current PDF
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             )}
@@ -729,7 +833,12 @@ export default function SitRepWorkspace() {
 
         {/* 3. Version */}
         {activeTab === 'VERSION' && (
-          <ReportVersionSection sitrepId={id} currentVersion={sitrep.current_version} />
+          <ReportVersionSection
+            key={`versions-v${sitrep.current_version || 0}`}
+            sitrepId={id}
+            currentVersion={sitrep.current_version}
+            onLoadPdfVersion={handleLoadHistoricalPdf}
+          />
         )}
       </div>
     </div>

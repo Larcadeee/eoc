@@ -2,6 +2,7 @@
 // Consolidated version history + transaction audit trail for one report.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../../services/supabase/client';
+import { base64ToPdfObjectUrl, downloadBase64Pdf } from '../../utils/pdfUtils';
 
 const ACTION_LABELS = {
   REPORT_CREATED: 'Report created',
@@ -31,7 +32,7 @@ const FILTERS = [
   { key: 'ACTIVITY', label: 'Activity' }
 ];
 
-export default function ReportVersionSection({ sitrepId }) {
+export default function ReportVersionSection({ sitrepId, onLoadPdfVersion }) {
   const [versions, setVersions] = useState([]);
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -46,7 +47,7 @@ export default function ReportVersionSection({ sitrepId }) {
       const [versionResult, logResult] = await Promise.all([
         supabase
           .from('sitrep_versions')
-          .select('id, version_number, version_label, stage, created_at, created_by_name, snapshot_data')
+          .select('id, version_number, version_label, stage, created_at, created_by_name, snapshot_data, pdf_data')
           .eq('sitrep_id', sitrepId)
           .order('version_number', { ascending: false }),
         supabase
@@ -82,6 +83,8 @@ export default function ReportVersionSection({ sitrepId }) {
       who: version.created_by_name || 'System User',
       detail: version.version_label,
       snapshot: version.snapshot_data,
+      pdfData: version.pdf_data,
+      hasPdf: !!version.pdf_data,
       payload: version
     }));
 
@@ -111,6 +114,31 @@ export default function ReportVersionSection({ sitrepId }) {
   }, [versions, logs, filter]);
 
   const latestVersion = versions[0]?.version_number || 0;
+
+  const handleLoadPdf = (pdfBase64, versionNumber) => {
+    if (!pdfBase64) return;
+    try {
+      const url = base64ToPdfObjectUrl(pdfBase64);
+      if (onLoadPdfVersion) {
+        // Ownership of the object URL transfers to the parent preview tab,
+        // which revokes it when the user switches documents or unmounts.
+        onLoadPdfVersion(url, versionNumber);
+      } else {
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      console.error('Failed to load historical PDF:', err);
+    }
+  };
+
+  const handleDownloadPdf = (pdfBase64, versionNumber) => {
+    if (!pdfBase64) return;
+    try {
+      downloadBase64Pdf(pdfBase64, `SitRep_v${versionNumber}_${Date.now()}.pdf`);
+    } catch (err) {
+      console.error('Failed to download historical PDF:', err);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -145,8 +173,7 @@ export default function ReportVersionSection({ sitrepId }) {
               aria-pressed={filter === option.key}
               className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                 filter === option.key ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
+              }`}>
               {option.label}
             </button>
           ))}
@@ -180,14 +207,28 @@ export default function ReportVersionSection({ sitrepId }) {
                           isVersion
                             ? item.stage === 'APPROVED' ? 'bg-emerald-500' : item.stage === 'FOR_REVIEW' ? 'bg-purple-500' : 'bg-blue-500'
                             : 'bg-slate-300'
-                        }`}
-                      />
+                        }`} />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-bold text-slate-900">{item.title}</span>
                           {isVersion && (
+                            <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                              v{item.payload.version_number}
+                            </span>
+                          )}
+                          {isVersion && (
                             <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600">
                               {String(item.stage || 'DRAFT').replace('_', ' ')}
+                            </span>
+                          )}
+                          {isVersion && item.hasPdf && (
+                            <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                              PDF
+                            </span>
+                          )}
+                          {isVersion && !item.hasPdf && (
+                            <span className="rounded bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                              No PDF
                             </span>
                           )}
                           {!isVersion && (
@@ -224,14 +265,36 @@ export default function ReportVersionSection({ sitrepId }) {
                         {formatDateTime(item.at)}
                       </time>
                       {isVersion && (
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(isOpen ? null : item.key)}
-                          aria-expanded={isOpen}
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          {isOpen ? 'Hide snapshot' : 'Snapshot'}
-                        </button>
+                        <>
+                          {item.hasPdf && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleLoadPdf(item.pdfData, item.payload.version_number)}
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                title="Preview this version"
+                              >
+                                Preview
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadPdf(item.pdfData, item.payload.version_number)}
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                title="Download this version"
+                              >
+                                Download
+                              </button>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isOpen ? null : item.key)}
+                            aria-expanded={isOpen}
+                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {isOpen ? 'Hide snapshot' : 'Snapshot'}
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>

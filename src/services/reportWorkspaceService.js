@@ -54,7 +54,8 @@ export async function createIncidentReport({
   location,
   summary,
   user,
-  profile
+  profile,
+  reportNumber
 }) {
   const trimmedTitle = String(title || '').trim();
   if (!trimmedTitle) throw new Error('An incident title is required.');
@@ -76,21 +77,24 @@ export async function createIncidentReport({
     .single();
   if (incidentError) throw incidentError;
 
-  const { data: latestReport, error: numberError } = await supabase
-    .from('situation_reports')
-    .select('report_number')
-    .order('report_number', { ascending: false })
-    .limit(1);
-  if (numberError) throw numberError;
-
-  const nextReportNumber = (latestReport?.[0]?.report_number || 0) + 1;
+  // Use provided report number or auto-generate next available
+  let finalReportNumber = reportNumber;
+  if (!finalReportNumber) {
+    const { data: latestReport, error: numberError } = await supabase
+      .from('situation_reports')
+      .select('report_number')
+      .order('report_number', { ascending: false })
+      .limit(1);
+    if (numberError) throw numberError;
+    finalReportNumber = (latestReport?.[0]?.report_number || 0) + 1;
+  }
 
   const { data: report, error: reportError } = await supabase
     .from('situation_reports')
     .insert([
       {
         incident_id: incident.id,
-        report_number: nextReportNumber,
+        report_number: finalReportNumber,
         report_type: normalizeReportType(reportType),
         summary: summary || `Initial ${reportTypeLabel(reportType)} on ${trimmedTitle}.`,
         affected_families: 0,

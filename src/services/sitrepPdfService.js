@@ -32,12 +32,11 @@ const LINE_HEIGHT = 1.3;
 export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) {
   const pdfDoc = await PDFDocument.create();
   let page = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
-  const { width, height } = page.getSize();
+  const { height } = page.getSize();
   
   const helvetica = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const helveticaBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const helveticaOblique = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
-  const helveticaBoldOblique = await pdfDoc.embedFont(StandardFonts.HelveticaBoldOblique);
 
   let y = height - MARGIN;
 
@@ -50,13 +49,20 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
       maxWidth,
       lineHeight = LINE_HEIGHT
     } = options;
-    
+
     if (maxWidth) {
       const lines = wrapText(text, font, size, maxWidth);
-      lines.forEach((line, i) => {
-        page.drawText(line, { x, y: y - i * size * lineHeight, font, size, color });
+      let cursorY = y;
+      lines.forEach((line) => {
+        // Keep wrapped text on the page instead of drawing past the margin.
+        if (cursorY - size * lineHeight < MARGIN) {
+          page = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+          cursorY = PAGE_HEIGHT - MARGIN;
+        }
+        page.drawText(line, { x, y: cursorY, font, size, color });
+        cursorY -= size * lineHeight;
       });
-      return y - lines.length * size * lineHeight;
+      return cursorY;
     } else {
       page.drawText(text, { x, y, font, size, color });
       return y - size * lineHeight;
@@ -67,7 +73,7 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
     const words = text.split(' ');
     const lines = [];
     let currentLine = '';
-    
+
     for (const word of words) {
       const testLine = currentLine ? `${currentLine} ${word}` : word;
       const width = font.widthOfTextAtSize(testLine, size);
@@ -97,43 +103,59 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
 
     let currentY = y;
     const numCols = headers.length;
+    const tableWidth = colWidths.reduce((a, b) => a + b, 0);
 
-    // Draw header row
-    page.drawRectangle({
-      x,
-      y: currentY - rowHeight,
-      width: colWidths.reduce((a, b) => a + b, 0),
-      height: rowHeight,
-      color: headerBg,
-      borderColor,
-      borderWidth: 1
-    });
+    // Rows that would fall below the printable area start a new page instead
+    // of being clipped. The header is repeated on every continuation page.
+    const ensureRowFits = () => {
+      if (currentY - rowHeight >= MARGIN) return false;
+      page = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+      currentY = PAGE_HEIGHT - MARGIN;
+      return true;
+    };
 
-    let colX = x;
-    headers.forEach((header, i) => {
-      page.drawText(header, {
-        x: colX + 2,
-        y: currentY - rowHeight + 2,
-        font: headerFont,
-        size: headerSize,
-        color: COLORS.BLACK
+    const drawHeaderRow = () => {
+      page.drawRectangle({
+        x,
+        y: currentY - rowHeight,
+        width: tableWidth,
+        height: rowHeight,
+        color: headerBg,
+        borderColor,
+        borderWidth: 1
       });
-      // Vertical lines
-      if (i < numCols - 1) {
-        page.drawLine({
-          start: { x: colX + colWidths[i], y: currentY },
-          end: { x: colX + colWidths[i], y: currentY - rowHeight },
-          thickness: 1,
-          color: borderColor
-        });
-      }
-      colX += colWidths[i];
-    });
 
-    currentY -= rowHeight;
+      let colX = x;
+      headers.forEach((header, i) => {
+        page.drawText(header, {
+          x: colX + 2,
+          y: currentY - rowHeight + 2,
+          font: headerFont,
+          size: headerSize,
+          color: COLORS.BLACK
+        });
+        // Vertical lines
+        if (i < numCols - 1) {
+          page.drawLine({
+            start: { x: colX + colWidths[i], y: currentY },
+            end: { x: colX + colWidths[i], y: currentY - rowHeight },
+            thickness: 1,
+            color: borderColor
+          });
+        }
+        colX += colWidths[i];
+      });
+
+      currentY -= rowHeight;
+    };
+
+    ensureRowFits();
+    drawHeaderRow();
 
     // Draw data rows
     rows.forEach((row, rowIdx) => {
+      if (ensureRowFits()) drawHeaderRow();
+
       const isTotal = isTotalRow[rowIdx];
       const bgColor = isTotal ? totalBg : COLORS.WHITE;
       const font = isTotal ? helveticaBold : cellFont;
@@ -142,14 +164,14 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
       page.drawRectangle({
         x,
         y: currentY - rowHeight,
-        width: colWidths.reduce((a, b) => a + b, 0),
+        width: tableWidth,
         height: rowHeight,
         color: bgColor,
         borderColor,
         borderWidth: 1
       });
 
-      colX = x;
+      let colX = x;
       row.forEach((cell, i) => {
         page.drawText(String(cell), {
           x: colX + 2,
@@ -287,12 +309,12 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
   // Affected Population Table
   const apHeaders = ['Barangays', 'Families', 'Persons'];
   const apColWidths = [CONTENT_WIDTH - 120, 60, 60];
-  const apRows = affectedPop.length === 0 
+  const apRows = affectedPop.length === 0
     ? [['No affected population records entered.', '', '']]
     : affectedPop.map(r => [r.barangay, Number(r.families || 0).toLocaleString(), Number(r.persons || 0).toLocaleString()]);
-  
+
   y = drawTable(apHeaders, apRows, MARGIN, y, apColWidths, { rowHeight: 16 });
-  
+
   // Total row
   y = drawTable(
     ['TOTAL', totalAffectedFamilies.toLocaleString(), totalAffectedPersons.toLocaleString()],
@@ -319,7 +341,7 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
 
   const iecHeaders = ['Name of EC', 'Location/Brgy', 'Fam\nCum', 'Fam\nNow', 'Per\nCum', 'Per\nNow', 'Origin/Brgy', 'Remarks*'];
   const iecColWidths = [100, 80, 40, 40, 40, 40, 80, 100];
-  
+
   const iecRows = insideEcs.length === 0
     ? [['No active evacuation centers reported.', '', '', '', '', '', '', '']]
     : insideEcs.map(ec => [
@@ -348,7 +370,7 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
 
   // 3.2 Age Distribution & Sector (side by side simulation - we'll stack them)
   checkPageBreak(200);
-  
+
   // Age Distribution
   y = drawText('Following is the breakdown of the individuals inside evacuation centers according to age distribution:',
     MARGIN, y, { font: helvetica, size: FONT_SIZE.BODY, maxWidth: CONTENT_WIDTH });
@@ -357,7 +379,7 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
   const ageHeaders = ['Age Range/Distribution', 'Male', 'Female'];
   const ageColWidths = [CONTENT_WIDTH - 80, 40, 40];
   const ageTableRows = ageRows.map(r => [r.label, Number(r.m).toLocaleString(), Number(r.f).toLocaleString()]);
-  
+
   y = drawTable(ageHeaders, ageTableRows, MARGIN, y, ageColWidths, { rowHeight: 16 });
   y = drawTable(
     ['TOTAL', totalAgeM.toLocaleString(), totalAgeF.toLocaleString()],
@@ -375,7 +397,7 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
   const sectorHeaders = ['Sector', 'Male', 'Female'];
   const sectorColWidths = [CONTENT_WIDTH - 80, 40, 40];
   const sectorTableRows = sectorRows.map(r => [r.label, Number(r.m).toLocaleString(), Number(r.f).toLocaleString()]);
-  
+
   y = drawTable(sectorHeaders, sectorTableRows, MARGIN, y, sectorColWidths, { rowHeight: 16 });
   y = drawTable(
     ['TOTAL', totalSecM.toLocaleString(), totalSecF.toLocaleString()],
@@ -525,13 +547,13 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
 
   // ===== 7. OFFICIAL SIGN-OFF =====
   checkPageBreak(120);
-  
+
   // Draw sign-off box
   const boxHeight = 100;
   const boxWidth = CONTENT_WIDTH;
   const boxX = MARGIN;
   const boxY = y - boxHeight;
-  
+
   page.drawRectangle({
     x: boxX,
     y: boxY,
@@ -540,7 +562,7 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
     borderColor: COLORS.BLACK,
     borderWidth: 1
   });
-  
+
   // Vertical divider
   page.drawLine({
     start: { x: boxX + boxWidth / 2, y: boxY + boxHeight },
@@ -548,19 +570,19 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
     thickness: 1,
     color: COLORS.BLACK
   });
-  
+
   // Horizontal dividers in left column
   const leftX = boxX;
   const leftWidth = boxWidth / 2;
   const leftMidY = boxY + boxHeight - 40;
-  
+
   page.drawLine({
     start: { x: leftX, y: leftMidY },
     end: { x: leftX + leftWidth, y: leftMidY },
     thickness: 1,
     color: COLORS.BLACK
   });
-  
+
   page.drawLine({
     start: { x: leftX, y: boxY + 40 },
     end: { x: leftX + leftWidth, y: boxY + 40 },
@@ -572,14 +594,14 @@ export async function generateSitRepPdf(sitrep, entries = {}, currentUser = {}) 
   let leftY = boxY + boxHeight - 10;
   leftY = drawText('Prepared by:', leftX + 10, leftY, { font: helveticaBold, size: FONT_SIZE.SUBTITLE });
   leftY -= 15;
-  
+
   // LSWDO line
   drawText(preparedByName.toUpperCase() || '[NAME & SIGNATURE]', leftX + 10, leftY, { font: helveticaBold, size: FONT_SIZE.BODY });
   drawText('________________________________________', leftX + 10, leftY - 2, { font: helvetica, size: FONT_SIZE.BODY, color: COLORS.MEDIUM_GRAY });
   leftY -= 15;
   drawText('LSWDO', leftX + 10, leftY, { font: helvetica, size: FONT_SIZE.SMALL });
   leftY -= 20;
-  
+
   // LDRRMO
   drawText('MARK JULY P. YAP, RN, MPA', leftX + 10, leftY, { font: helveticaBold, size: FONT_SIZE.BODY });
   leftY -= 15;
