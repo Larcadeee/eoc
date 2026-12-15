@@ -8,11 +8,17 @@ export default function SitRepDocument({ sitrep, entries = {}, currentUser }) {
   );
 
   const incident = sitrep?.incidents || {};
+  // Read from unified CDRRMD entry (contains all department data consolidated)
+  const unifiedData = entries?.CDRRMD?.data || {};
+  // Backward compatibility: also check for individual department entries
   const barangayData = entries?.BARANGAY?.data || {};
   const cswdData = entries?.CSWD?.data || {};
   const cgsdData = entries?.CGSD?.data || {};
   const cavdData = entries?.CAVD?.data || {};
   const bcwdData = entries?.BCWD?.data || {};
+
+  // Merge unified data with legacy entries (unified takes precedence)
+  const data = { ...barangayData, ...cswdData, ...cgsdData, ...cavdData, ...bcwdData, ...unifiedData };
 
   // Formatted Date & Time strings
   const reportDate = new Date(sitrep?.updated_at || Date.now());
@@ -28,8 +34,8 @@ export default function SitRepDocument({ sitrep, entries = {}, currentUser }) {
   });
 
   // 1. Affected Population Data
-  const affectedPop = Array.isArray(barangayData.affected_population)
-    ? barangayData.affected_population
+  const affectedPop = Array.isArray(data.affected_population)
+    ? data.affected_population
     : [];
   const totalAffectedFamilies = affectedPop.reduce(
     (sum, r) => sum + (Number(r.families) || 0),
@@ -41,14 +47,14 @@ export default function SitRepDocument({ sitrep, entries = {}, currentUser }) {
   );
 
   // 2. Displaced Population - Inside EC
-  const insideEcs = Array.isArray(cswdData.inside_ecs) ? cswdData.inside_ecs : [];
+  const insideEcs = Array.isArray(data.inside_ecs) ? data.inside_ecs : [];
   const totalEcFamCum = insideEcs.reduce((s, r) => s + (Number(r.families_cum) || 0), 0);
   const totalEcFamNow = insideEcs.reduce((s, r) => s + (Number(r.families_now) || 0), 0);
   const totalEcPerCum = insideEcs.reduce((s, r) => s + (Number(r.persons_cum) || 0), 0);
   const totalEcPerNow = insideEcs.reduce((s, r) => s + (Number(r.persons_now) || 0), 0);
 
   // 3. Displaced Population - Outside EC
-  const outsideEcs = Array.isArray(cswdData.outside_ecs) ? cswdData.outside_ecs : [];
+  const outsideEcs = Array.isArray(data.outside_ecs) ? data.outside_ecs : [];
   const totalOutFamCum = outsideEcs.reduce((s, r) => s + (Number(r.families_cum) || 0), 0);
   const totalOutFamNow = outsideEcs.reduce((s, r) => s + (Number(r.families_now) || 0), 0);
   const totalOutPerCum = outsideEcs.reduce((s, r) => s + (Number(r.persons_cum) || 0), 0);
@@ -58,7 +64,7 @@ export default function SitRepDocument({ sitrep, entries = {}, currentUser }) {
   const grandDisplacedPer = totalEcPerNow + totalOutPerNow;
 
   // 4. Age Distribution
-  const age = cswdData.age_distribution || {};
+  const age = data.age_distribution || {};
   const ageRows = [
     { label: 'Infants (0-6 months old)', m: age.infants_m || 0, f: age.infants_f || 0 },
     { label: 'Toddlers (7 months old- 2 yrs old)', m: age.toddlers_m || 0, f: age.toddlers_f || 0 },
@@ -72,7 +78,7 @@ export default function SitRepDocument({ sitrep, entries = {}, currentUser }) {
   const totalAgeF = ageRows.reduce((s, r) => s + Number(r.f), 0);
 
   // 5. Sector Breakdown
-  const sec = cswdData.sector_breakdown || {};
+  const sec = data.sector_breakdown || {};
   const sectorRows = [
     { label: 'Pregnant', m: 0, f: sec.pregnant || 0 },
     { label: 'Unaccompanied Minors', m: sec.unaccompanied_m || 0, f: sec.unaccompanied_f || 0 },
@@ -84,19 +90,19 @@ export default function SitRepDocument({ sitrep, entries = {}, currentUser }) {
   const totalSecF = sectorRows.reduce((s, r) => s + Number(r.f), 0);
 
   // 6. Damaged Houses
-  const damagedHouses = Array.isArray(barangayData.damaged_houses)
-    ? barangayData.damaged_houses
+  const damagedHouses = Array.isArray(data.damaged_houses)
+    ? data.damaged_houses
     : [];
   const totalTotally = damagedHouses.reduce((s, r) => s + (Number(r.totally) || 0), 0);
   const totalPartially = damagedHouses.reduce((s, r) => s + (Number(r.partially) || 0), 0);
   const grandTotalDamaged = totalTotally + totalPartially;
 
   // 7. Flooded / Landslide Areas & Infrastructure Damages
-  const floodedAreas = Array.isArray(cavdData.flooded_areas) ? cavdData.flooded_areas : [];
-  const roads = Array.isArray(cgsdData.roads) ? cgsdData.roads : [];
-  const power = Array.isArray(cgsdData.power) ? cgsdData.power : [];
-  const waterOutages = Array.isArray(bcwdData.water_interruptions)
-    ? bcwdData.water_interruptions
+  const floodedAreas = Array.isArray(data.flooded_areas) ? data.flooded_areas : [];
+  const roads = Array.isArray(data.roads) ? data.roads : [];
+  const power = Array.isArray(data.power) ? data.power : [];
+  const waterOutages = Array.isArray(data.water_interruptions)
+    ? data.water_interruptions
     : [];
 
   return (

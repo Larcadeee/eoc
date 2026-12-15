@@ -67,7 +67,7 @@ export default function ViewerDashboard() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 sm:p-8 text-slate-800">
+    <div className="min-h-screen p-6 sm:p-8 text-slate-800">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Navigation & Operational Status Bar */}
         <header className="flex flex-col sm:flex-row justify-between sm:items-center pb-5 border-b border-slate-200 gap-4">
@@ -107,7 +107,7 @@ export default function ViewerDashboard() {
 
         {/* Real-time Impact Metrics Banner */}
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm p-5">
             <div className="text-[11px] font-semibold uppercase text-slate-500">
               Active Monitored Hazards
             </div>
@@ -117,7 +117,7 @@ export default function ViewerDashboard() {
             <div className="text-[11px] text-slate-400 mt-1">Verified ongoing events</div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm p-5">
             <div className="text-[11px] font-semibold uppercase text-slate-500">
               Total Affected Families
             </div>
@@ -127,7 +127,7 @@ export default function ViewerDashboard() {
             <div className="text-[11px] text-slate-400 mt-1">Verified by incident command</div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm p-5">
             <div className="text-[11px] font-semibold uppercase text-slate-500">
               Displaced Individuals
             </div>
@@ -137,7 +137,7 @@ export default function ViewerDashboard() {
             <div className="text-[11px] text-slate-400 mt-1">Requiring immediate relief</div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm p-5">
             <div className="text-[11px] font-semibold uppercase text-slate-500">
               Evacuation Facilities
             </div>
@@ -149,7 +149,7 @@ export default function ViewerDashboard() {
         </div>
 
         {/* Active Incidents Overview Strip */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+        <div className="floating-card border border-slate-200 shadow-sm p-5">
           <h2 className="text-sm font-bold uppercase tracking-wider text-slate-700 mb-3">
             Active Calamity Alerts
           </h2>
@@ -187,7 +187,7 @@ export default function ViewerDashboard() {
         </div>
 
         {/* Published Situation Reports Feed */}
-        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+        <div className="floating-card border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900">

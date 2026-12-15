@@ -1,12 +1,14 @@
 // src/pages/supervisor/SupervisorWorkspace.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
 import ButuanDisasterMap from '../../components/map/ButuanDisasterMap';
-import SitRepDocument from '../../components/sitrep/SitRepDocument';
 import { VersionHistoryTab, TransactionHistoryTab } from '../../components/sitrep/SitRepHistoryViews';
 import { logTransaction, createVersionSnapshot } from '../../services/sitrepAuditService';
+import { getIncidentData } from '../../services/incidentDataService';
+import { generateSitRepPdf } from '../../services/sitrepPdfService';
+import SitRepPdfPreview from '../../components/sitrep/SitRepPdfPreview';
 
 export default function SupervisorWorkspace() {
   const { id } = useParams();
@@ -20,6 +22,19 @@ export default function SupervisorWorkspace() {
   const [processing, setProcessing] = useState(false);
   const [activeTab, setActiveTab] = useState('MAP'); // 'MAP' | 'REVIEW' | 'CASES' | 'VERSIONS' | 'AUDIT'
   const [statusMsg, setStatusMsg] = useState({ text: '', type: '' });
+  
+  // PDF Generation state
+  const [pdfBlobUrl, setPdfBlobUrl] = useState(null);
+  const [pdfGenerating, setPdfGenerating] = useState(false);
+  const [pdfError, setPdfError] = useState(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrl) {
+        URL.revokeObjectURL(pdfBlobUrl);
+      }
+    };
+  }, [pdfBlobUrl]);
 
   const loadWorkspaceData = async () => {
     setLoading(true);
@@ -43,17 +58,26 @@ export default function SupervisorWorkspace() {
 
       if (!caseErr) setCases(caseRows || []);
 
-      // 3. Fetch Department Contributions
-      const { data: entryRows, error: entryErr } = await supabase
-        .from('sitrep_department_entries')
-        .select('*')
-        .eq('sitrep_id', id);
-
-      if (!entryErr) {
-        const map = {};
-        entryRows.forEach((r) => {
-          map[r.department] = r;
-        });
+      // 3. Fetch Unified Incident Data
+      let incidentData = null;
+      try {
+        incidentData = await getIncidentData(id);
+      } catch (dataErr) {
+        // Table might not exist yet
+        console.warn('incident_data table not available:', dataErr.message);
+      }
+      
+      if (incidentData) {
+        // Convert to entries format for backward compatibility with UI
+        const map = {
+          CDRRMD: {
+            sitrep_id: id,
+            department: 'CDRRMD',
+            status: incidentData.status || 'NOT_STARTED',
+            data: incidentData,
+            corrections_note: incidentData.corrections_note || ''
+          }
+        };
         setEntries(map);
       }
     } catch (err) {
@@ -146,6 +170,37 @@ export default function SupervisorWorkspace() {
     }
   };
 
+  const handleGeneratePdf = useCallback(async () => {
+    if (!sitrep) return;
+    setPdfGenerating(true);
+    setPdfError(null);
+    try {
+      const pdfBytes = await generateSitRepPdf(sitrep, entries, profile || user);
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      
+      if (pdfBlobUrl) {
+        URL.revokeObjectURL(pdfBlobUrl);
+      }
+      
+      setPdfBlobUrl(url);
+      setStatusMsg({ text: 'PDF generated successfully', type: 'success' });
+    } catch (err) {
+      console.error('PDF generation error:', err);
+      setPdfError(err.message);
+      setStatusMsg({ text: `PDF generation failed: ${err.message}`, type: 'error' });
+    } finally {
+      setPdfGenerating(false);
+    }
+  }, [sitrep, entries, profile, user, pdfBlobUrl]);
+
+  const handleTabChange = useCallback((nextTab) => {
+    setActiveTab(nextTab);
+    if (nextTab === 'REVIEW') {
+      handleGeneratePdf();
+    }
+  }, [handleGeneratePdf]);
+
   if (loading) {
     return <div className="p-8 text-center text-slate-500 font-medium">Loading Supervisor Workspace...</div>;
   }
@@ -155,7 +210,7 @@ export default function SupervisorWorkspace() {
   const completedDepts = Object.values(entries).filter((e) => e.status === 'COMPLETED').length;
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 sm:p-8 print:p-0 print:bg-white font-sans">
+    <div className="min-h-screen p-6 sm:p-8 print:p-0 print:bg-white font-sans">
       <div className="max-w-7xl mx-auto space-y-6 print:max-w-none print:m-0 print:space-y-0">
         
         {/* Supervisor Top Action Bar - HIDDEN ON PRINT */}
@@ -243,7 +298,7 @@ export default function SupervisorWorkspace() {
         {/* Navigation Tabs - HIDDEN ON PRINT */}
         <div className="flex border-b border-slate-200 bg-white px-4 rounded-t-xl gap-2 overflow-x-auto text-xs font-bold print:hidden">
           <button
-            onClick={() => setActiveTab('MAP')}
+            onClick={() => handleTabChange('MAP')}
             className={`py-3 px-3.5 border-b-2 transition-colors ${
               activeTab === 'MAP'
                 ? 'border-blue-600 text-blue-600'
@@ -253,7 +308,7 @@ export default function SupervisorWorkspace() {
             🗺️ Operational GIS Map
           </button>
           <button
-            onClick={() => setActiveTab('REVIEW')}
+            onClick={() => handleTabChange('REVIEW')}
             className={`py-3 px-3.5 border-b-2 transition-colors ${
               activeTab === 'REVIEW'
                 ? 'border-blue-600 text-blue-600'
@@ -263,7 +318,7 @@ export default function SupervisorWorkspace() {
             DROMIC SitRep Review & PDF
           </button>
           <button
-            onClick={() => setActiveTab('CASES')}
+            onClick={() => handleTabChange('CASES')}
             className={`py-3 px-3.5 border-b-2 transition-colors ${
               activeTab === 'CASES'
                 ? 'border-blue-600 text-blue-600'
@@ -273,7 +328,7 @@ export default function SupervisorWorkspace() {
             Granular Cases Roster ({cases.length})
           </button>
           <button
-            onClick={() => setActiveTab('VERSIONS')}
+            onClick={() => handleTabChange('VERSIONS')}
             className={`py-3 px-3.5 border-b-2 transition-colors ${
               activeTab === 'VERSIONS'
                 ? 'border-blue-600 text-blue-600'
@@ -283,7 +338,7 @@ export default function SupervisorWorkspace() {
             Version History
           </button>
           <button
-            onClick={() => setActiveTab('AUDIT')}
+            onClick={() => handleTabChange('AUDIT')}
             className={`py-3 px-3.5 border-b-2 transition-colors ${
               activeTab === 'AUDIT'
                 ? 'border-blue-600 text-blue-600'
@@ -322,18 +377,43 @@ export default function SupervisorWorkspace() {
           </div>
         )}
 
-        {/* TAB 2: DROMIC REVIEW & EXPORT */}
+        {/* TAB 2: DROMIC REVIEW & PDF EXPORT */}
         {activeTab === 'REVIEW' && (
           <div className="space-y-4">
-            <div className="flex justify-end print:hidden">
-              <button
-                onClick={() => window.print()}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
-              >
-                Print / Export SitRep PDF
-              </button>
-            </div>
-            <SitRepDocument sitrep={sitrep} entries={entries} currentUser={profile || user} />
+            {pdfBlobUrl ? (
+              <>
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm print:hidden">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-lg font-bold text-slate-800">SitRep PDF Preview</h2>
+                    <div className="flex items-center gap-2">
+                      {pdfError && (
+                        <span className="text-xs text-rose-600">Error: {pdfError}</span>
+                      )}
+                      <button
+                        onClick={handleGeneratePdf}
+                        disabled={pdfGenerating}
+                        className="px-3 py-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 underline"
+                      >
+                        Regenerate PDF
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <SitRepPdfPreview
+                  pdfUrl={pdfBlobUrl}
+                  className="h-[700px]"
+                  onError={(err) => setPdfError(err.message)}
+                />
+              </>
+            ) : (
+              <div className="flex items-center justify-center h-96 bg-white border border-slate-200 rounded-xl">
+                <div className="flex flex-col items-center gap-4 text-slate-600">
+                  <div className="animate-spin rounded-full h-10 w-10 border-3 border-blue-600 border-t-transparent" />
+                  <p className="text-sm font-medium">Generating PDF preview...</p>
+                  {pdfGenerating && <p className="text-xs text-slate-500">Please wait...</p>}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

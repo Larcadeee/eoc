@@ -65,7 +65,7 @@ export default function SupervisorDashboard() {
   ).length;
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 sm:p-8 font-sans">
+    <div className="min-h-screen p-6 sm:p-8 font-sans">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Header */}
         <header className="flex flex-col sm:flex-row justify-between sm:items-center pb-5 border-b border-slate-200 gap-4">
@@ -111,24 +111,24 @@ export default function SupervisorDashboard() {
 
         {/* Operational Metrics Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-slate-500">Awaiting Clearance</div>
             <div className="text-2xl font-bold text-purple-600 mt-1">{pendingReviewCount}</div>
             <div className="text-[10px] text-slate-400 mt-0.5">Submitted by encoders</div>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-slate-500">Active Incidents</div>
             <div className="text-2xl font-bold text-slate-800 mt-1">
               {incidents.filter((i) => i.is_active).length}
             </div>
             <div className="text-[10px] text-slate-400 mt-0.5">Monitored areas</div>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-slate-500">Affected Families</div>
             <div className="text-2xl font-bold text-slate-800 mt-1">{totalFamilies.toLocaleString()}</div>
             <div className="text-[10px] text-slate-400 mt-0.5">Approved SitRep totals</div>
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-slate-500">Displaced Persons</div>
             <div className="text-2xl font-bold text-blue-600 mt-1">{totalIndividuals.toLocaleString()}</div>
             <div className="text-[10px] text-slate-400 mt-0.5">Cumulative verified headcount</div>
@@ -136,7 +136,7 @@ export default function SupervisorDashboard() {
         </div>
 
         {/* SitRep Clearance Review Table */}
-        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+        <div className="floating-card border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900">Situation Reports Clearance Feed</h2>

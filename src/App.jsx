@@ -11,8 +11,10 @@ import Signup from './pages/auth/Signup';
 import AccountPending from './pages/auth/AccountPending';
 import AccessDenied from './pages/auth/AccessDenied';
 import AdminDashboard from './pages/admin/AdminDashboard';
+import UserManagement from './pages/admin/UserManagement';
 import SupervisorDashboard from './pages/supervisor/SupervisorDashboard';
 import EncoderDashboard from './pages/encoder/EncoderDashboard';
+import NewEntryPage from './pages/encoder/NewEntryPage';
 import WeatherDashboard from './pages/weather/WeatherDashboard';
 import SitRepWorkspace from './pages/encoder/SitRepWorkspace';
 import ViewerDashboard from './pages/viewer/ViewerDashboard';
@@ -24,7 +26,7 @@ function AppLayout() {
   const isAdmin = (profile?.role || '').toUpperCase() === 'ADMIN';
 
   return (
-    <div className="flex min-h-screen bg-slate-50 font-sans">
+    <div className="flex min-h-screen font-sans">
       {/* Sidebar rendered strictly for ADMIN */}
       {isAdmin && <AdminSidebar />}
 
@@ -42,7 +44,7 @@ function ProtectedRoute({ children, allowedRoles }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-xs font-semibold text-slate-500 font-sans">
+      <div className="min-h-screen flex items-center justify-center text-xs font-semibold text-slate-500 font-sans">
         Authenticating CDRRMD Portal Session...
       </div>
     );
@@ -85,7 +87,7 @@ function RootRoute() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-xs font-semibold text-slate-500 font-sans">
+      <div className="min-h-screen flex items-center justify-center text-xs font-semibold text-slate-500 font-sans">
         Loading Operations Desk...
       </div>
     );
@@ -146,6 +148,16 @@ export default function App() {
               }
             />
 
+            {/* Users Management - Strictly restricted to ADMIN */}
+            <Route
+              path="/admin/users"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <UserManagement />
+                </ProtectedRoute>
+              }
+            />
+
             {/* 2. Supervisor Desk - Accessible to SUPERVISOR & ADMIN */}
             <Route
               path="/supervisor"
@@ -162,6 +174,16 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={['ENCODER', 'ADMIN']}>
                   <EncoderDashboard />
+                </ProtectedRoute>
+              }
+            />
+
+            {/* New Entry - Incident Information Form */}
+            <Route
+              path="/encoder/new-entry"
+              element={
+                <ProtectedRoute allowedRoles={['ENCODER', 'ADMIN', 'SUPERVISOR']}>
+                  <NewEntryPage />
                 </ProtectedRoute>
               }
             />

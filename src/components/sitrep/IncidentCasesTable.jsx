@@ -31,7 +31,8 @@ export default function IncidentCasesTable({
   currentVersion,
   user,
   profile,
-  readOnly = false
+  readOnly = false,
+  onDelete
 }) {
   const [showModal, setShowModal] = useState(false);
   const [editIndex, setEditIndex] = useState(null);
@@ -131,6 +132,10 @@ export default function IncidentCasesTable({
     if (!window.confirm(`Delete case ${target.case_number}?`)) return;
 
     setCases(cases.filter((_, i) => i !== index));
+
+    // A saved case is removed from the database now; a new one simply leaves the list.
+    if (target.id && onDelete) onDelete(target.id);
+
     logTransaction({
       sitrepId,
       incidentId,

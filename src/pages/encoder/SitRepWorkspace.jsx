@@ -1,20 +1,28 @@
 // src/pages/encoder/SitRepWorkspace.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
 import IncidentCasesTable from '../../components/sitrep/IncidentCasesTable';
-import { VersionHistoryTab, TransactionHistoryTab } from '../../components/sitrep/SitRepHistoryViews';
-import SitRepDocument from '../../components/sitrep/SitRepDocument';
+import ReportVersionSection from '../../components/sitrep/ReportVersionSection';
+import IncidentInformationSection from '../../components/sitrep/IncidentInformationSection';
+import ReportOperationsCard from '../../components/sitrep/ReportOperationsCard';
+import DepartmentDataSection from '../../components/sitrep/DepartmentDataSection';
+import SitRepPdfPreview from '../../components/sitrep/SitRepPdfPreview';
 import { logTransaction, createVersionSnapshot } from '../../services/sitrepAuditService';
+import {
+  reportTypeLabel,
+  stageStyle,
+  syncDisasterOperations
+} from '../../services/reportWorkspaceService';
+import { upsertIncidentData } from '../../services/incidentDataService';
+import { generateSitRepPdf } from '../../services/sitrepPdfService';
 
-// Department Subsections
-import BarangaySection from '../../components/sitrep/BarangaySection';
-import CSWDSection from '../../components/sitrep/CSWDSection';
-import CGSDSection from '../../components/sitrep/CGSDSection';
-import CAVDSection from '../../components/sitrep/CAVDSection';
-import BCWDSection from '../../components/sitrep/BCWDSection';
-import PAGASASection from '../../components/sitrep/PAGASASection';
+const TABS = [
+  { key: 'INPUTS', label: 'Inputs', hint: 'Incident intake and all department data' },
+  { key: 'PREVIEW', label: 'Preview', hint: 'Formatted report from the inputs above' },
+  { key: 'VERSION', label: 'Version', hint: 'Revisions and transaction history' }
+];
 
 export default function SitRepWorkspace() {
   const { id } = useParams();
@@ -24,99 +32,280 @@ export default function SitRepWorkspace() {
   const [sitrep, setSitrep] = useState(null);
   const [cases, setCases] = useState([]);
   const [entries, setEntries] = useState({});
+  const [deptData, setDeptData] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState('CASES'); // 'CASES' | 'DEPARTMENTS' | 'PREVIEW' | 'VERSIONS' | 'AUDIT'
-  const [selectedDeptTab, setSelectedDeptTab] = useState('BARANGAY');
+  const [activeTab, setActiveTab] = useState('INPUTS');
   const [statusMsg, setStatusMsg] = useState({ text: '', type: '' });
 
-  const isSupervisor = profile?.role === 'SUPERVISOR' || profile?.role === 'ADMIN';
+  // The incident fields shown in Inputs and stored on incidents + situation_reports.
+  const [incidentForm, setIncidentForm] = useState({
+    title: '',
+    reportType: 'SITREP',
+    severity: 'MODERATE',
+    hazardType: 'OTHER',
+    location: '',
+    summary: ''
+  });
 
-  const loadWorkspace = async () => {
+  const casesRef = useRef([]);
+  const entriesRef = useRef({});
+  const deptDataRef = useRef({});
+
+  const isSupervisor = profile?.role === 'SUPERVISOR' || profile?.role === 'ADMIN';
+  const readOnly = sitrep?.workflow_stage === 'APPROVED' && !isSupervisor;
+
+  // PDF Generation state
+  const [pdfBlobUrl, setPdfBlobUrl] = useState(null);
+  const [pdfGenerating, setPdfGenerating] = useState(false);
+  const [pdfError, setPdfError] = useState(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrl) {
+        URL.revokeObjectURL(pdfBlobUrl);
+      }
+    };
+  }, [pdfBlobUrl]);
+
+  const loadWorkspace = useCallback(async () => {
     setLoading(true);
     try {
-      // 1. Fetch Master SitRep & Incident
       const { data: rep, error: repErr } = await supabase
         .from('situation_reports')
-        .select(`*, incidents (*)`)
+        .select('*, incidents (*)')
         .eq('id', id)
         .single();
-
       if (repErr) throw repErr;
       setSitrep(rep);
 
-      // 2. Fetch Granular Incident Cases
-      const { data: caseRows, error: caseErr } = await supabase
+      const incident = rep.incidents || {};
+      setIncidentForm({
+        title: incident.title || '',
+        reportType: rep.report_type === 'TERMINAL' ? 'TERMINAL' : 'SITREP',
+        severity: (incident.severity || 'MODERATE').toUpperCase(),
+        hazardType: (incident.incident_type || 'OTHER').toUpperCase(),
+        location: incident.location || '',
+        summary: rep.summary || incident.description || ''
+      });
+
+      const { data: caseRows } = await supabase
         .from('incident_cases')
         .select('*')
         .eq('sitrep_id', id)
         .order('created_at', { ascending: true });
+      setCases(caseRows || []);
+      casesRef.current = caseRows || [];
 
-      if (!caseErr) setCases(caseRows || []);
-
-      // 3. Fetch Department Contributions
-      const { data: entryRows, error: entryErr } = await supabase
+      const { data: entryRows } = await supabase
         .from('sitrep_department_entries')
         .select('*')
         .eq('sitrep_id', id);
-
-      if (!entryErr) {
-        const map = {};
-        entryRows.forEach((r) => {
-          map[r.department] = r;
-        });
-        setEntries(map);
+      // Also load from new unified incident_data table
+      let incidentData = null;
+      try {
+        const { data } = await supabase
+          .from('incident_data')
+          .select('*')
+          .eq('sitrep_id', id)
+          .maybeSingle();
+        incidentData = data;
+      } catch (dataErr) {
+        // Table might not exist yet
+        console.warn('incident_data table not available:', dataErr.message);
       }
-
-      // Auto-focus user's assigned department tab
-      if (profile?.department && profile.department !== 'CDRRMD') {
-        setSelectedDeptTab(profile.department);
+      const map = {};
+      let consolidatedData = {};
+      (entryRows || []).forEach((row) => {
+        map[row.department] = row;
+        // Merge data from CDRRMD (consolidated) entry
+        if (row.department === 'CDRRMD' && row.data) {
+          consolidatedData = { ...consolidatedData, ...row.data };
+        }
+      });
+      // Merge with new unified incident data (takes precedence)
+      if (incidentData) {
+        consolidatedData = { ...consolidatedData, ...incidentData };
+        // Ensure CDRRMD entry reflects new data
+        map.CDRRMD = {
+          sitrep_id: id,
+          department: 'CDRRMD',
+          status: incidentData.status || 'NOT_STARTED',
+          data: incidentData,
+          corrections_note: incidentData.corrections_note || ''
+        };
       }
+      setEntries(map);
+      entriesRef.current = map;
+      setDeptData(consolidatedData);
+      deptDataRef.current = consolidatedData;
     } catch (err) {
       console.error(err);
       setStatusMsg({ text: err.message, type: 'error' });
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
 
   useEffect(() => {
     loadWorkspace();
+  }, [loadWorkspace]);
+
+  // Handle consolidated department data changes
+  const handleDeptDataChange = useCallback((nextData) => {
+    deptDataRef.current = {
+      ...deptDataRef.current,
+      ...nextData
+    };
+    setDeptData(deptDataRef.current);
+  }, []);
+
+  // Handle consolidated department data save
+  const handleDeptDataSaved = useCallback((savedData, savedStatus) => {
+    deptDataRef.current = {
+      ...deptDataRef.current,
+      ...savedData
+    };
+    setDeptData(deptDataRef.current);
+    // Update the CDRRMD entry in entriesRef for preview/version
+    entriesRef.current = {
+      ...entriesRef.current,
+      CDRRMD: {
+        sitrep_id: id,
+        department: 'CDRRMD',
+        data: deptDataRef.current,
+        status: savedStatus || 'IN_PROGRESS'
+      }
+    };
+    setEntries(entriesRef.current);
   }, [id]);
 
-  // Save Working Draft & Persist Incident Cases
+  const persistIncident = async () => {
+    const title = incidentForm.title.trim();
+    if (!title) throw new Error('An incident title is required.');
+
+    const { error: incidentError } = await supabase
+      .from('incidents')
+      .update({
+        title,
+        incident_type: incidentForm.hazardType || 'OTHER',
+        severity: incidentForm.severity,
+        location: incidentForm.location || null,
+        description: incidentForm.summary || null
+      })
+      .eq('id', sitrep.incident_id);
+    if (incidentError) throw incidentError;
+
+    const { error: reportError } = await supabase
+      .from('situation_reports')
+      .update({
+        report_type: incidentForm.reportType,
+        summary: incidentForm.summary || null,
+        last_updated_by: user?.id,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', id);
+    if (reportError) throw reportError;
+  };
+
+  const persistCases = async () => {
+    const current = casesRef.current.map((row) => ({
+      ...row,
+      sitrep_id: id,
+      incident_id: sitrep.incident_id,
+      created_by: row.created_by || user?.id,
+      family: Number(row.family) || 0,
+      individual: Number(row.individual) || 0,
+      idp: Number(row.idp) || 0
+    }));
+
+    const existing = current.filter((row) => row.id);
+    const added = current.filter((row) => !row.id);
+
+    // Saved rows are updated in place; new rows are inserted without an id.
+    if (existing.length > 0) {
+      const { error } = await supabase.from('incident_cases').upsert(existing);
+      if (error) throw error;
+    }
+    if (added.length > 0) {
+      const stripMeta = (row) => ({
+        case_number: row.case_number,
+        date: row.date,
+        time: row.time,
+        barangay: row.barangay,
+        purok: row.purok,
+        location_landmark: row.location_landmark,
+        case_of: row.case_of,
+        family: row.family,
+        individual: row.individual,
+        idp: row.idp,
+        evacuation_center: row.evacuation_center,
+        evac_type: row.evac_type,
+        latitude: row.latitude,
+        longitude: row.longitude,
+        status: row.status,
+        remarks: row.remarks,
+        validated_by: row.validated_by,
+        sitrep_id: row.sitrep_id,
+        incident_id: row.incident_id,
+        created_by: row.created_by
+      });
+      const { error } = await supabase
+        .from('incident_cases')
+        .insert(added.map(stripMeta));
+      if (error) throw error;
+    }
+
+    const { data: reloaded } = await supabase
+      .from('incident_cases')
+      .select('*')
+      .eq('sitrep_id', id)
+      .order('created_at', { ascending: true });
+    setCases(reloaded || []);
+    casesRef.current = reloaded || [];
+
+    return reloaded || [];
+  };
+
+  const handleDeleteCase = async (caseId) => {
+    const { error } = await supabase.from('incident_cases').delete().eq('id', caseId);
+    if (error) setStatusMsg({ text: `Case could not be deleted: ${error.message}`, type: 'error' });
+  };
+
+  const persistDepartments = async () => {
+    // Persist consolidated department data to unified incident_data table
+    if (Object.keys(deptDataRef.current).length > 0) {
+      await upsertIncidentData(
+        id,
+        sitrep.incident_id,
+        user?.id,
+        { ...deptDataRef.current, status: 'IN_PROGRESS' }
+      );
+    }
+  };
+
+  // Save the whole Inputs page as one working draft.
   const handleSaveDraft = async () => {
+    if (saving) return;
     setSaving(true);
     setStatusMsg({ text: '', type: '' });
-
     try {
-      const totalFam = cases.reduce((acc, c) => acc + (Number(c.family) || 0), 0);
-      const totalInd = cases.reduce((acc, c) => acc + (Number(c.individual) || 0), 0);
+      await persistIncident();
+      const savedCases = await persistCases();
+      await persistDepartments();
 
-      // 1. Update Situation Report Master Record
+      const totalFam = savedCases.reduce((acc, row) => acc + (Number(row.family) || 0), 0);
+      const totalInd = savedCases.reduce((acc, row) => acc + (Number(row.individual) || 0), 0);
       await supabase
         .from('situation_reports')
         .update({
           affected_families: totalFam,
           affected_individuals: totalInd,
-          last_updated_by: user.id,
+          last_updated_by: user?.id,
           updated_at: new Date().toISOString()
         })
         .eq('id', id);
 
-      // 2. Persist Incident Cases
-      if (cases.length > 0) {
-        const rowsToSave = cases.map((c) => ({
-          ...c,
-          sitrep_id: id,
-          incident_id: sitrep.incident_id,
-          created_by: c.created_by || user.id
-        }));
-
-        await supabase.from('incident_cases').upsert(rowsToSave);
-      }
-
-      // 3. Log Audit
       await logTransaction({
         sitrepId: id,
         incidentId: sitrep.incident_id,
@@ -124,10 +313,18 @@ export default function SitRepWorkspace() {
         user,
         profile,
         action: 'SAVED_DRAFT',
-        remarks: 'Encoder saved continuous working draft'
+        remarks: 'Inputs saved from the unified intake form'
       });
 
-      setStatusMsg({ text: 'Working data saved successfully.', type: 'success' });
+      const sync = await syncDisasterOperations(id);
+      await refreshPreview();
+      setStatusMsg({
+        text: sync.ok
+          ? 'All inputs saved and Disaster Operations updated.'
+          : `Inputs saved, but Disaster Operations could not be updated: ${sync.message}`,
+        type: sync.ok ? 'success' : 'error'
+      });
+      await loadWorkspace();
     } catch (err) {
       setStatusMsg({ text: `Save failed: ${err.message}`, type: 'error' });
     } finally {
@@ -135,23 +332,36 @@ export default function SitRepWorkspace() {
     }
   };
 
-  // Submit for Review & Bump to New Version Snapshot
   const handleSubmitForReview = async () => {
-    if (cases.length === 0) {
-      if (!window.confirm('No granular incident cases recorded. Submit anyway?')) return;
+    if (saving) return;
+    if (cases.length === 0 && !window.confirm('No incident cases recorded yet. Submit anyway?')) {
+      return;
     }
 
     setSaving(true);
+    setStatusMsg({ text: '', type: '' });
     try {
-      const nextVer = await createVersionSnapshot({
+      await persistIncident();
+      const savedCases = await persistCases();
+
+      const totalFam = savedCases.reduce((acc, row) => acc + (Number(row.family) || 0), 0);
+      const totalInd = savedCases.reduce((acc, row) => acc + (Number(row.individual) || 0), 0);
+      await supabase
+        .from('situation_reports')
+        .update({ affected_families: totalFam, affected_individuals: totalInd })
+        .eq('id', id);
+
+      const nextVersion = await createVersionSnapshot({
         sitrepId: id,
         currentVersion: sitrep.current_version || 1,
-        label: `Version ${(sitrep.current_version || 1) + 1} - Submitted for Supervisor Clearance`,
+        label: `Version ${(sitrep.current_version || 1) + 1} - Submitted for Supervisor clearance`,
         stage: 'FOR_REVIEW',
         snapshotData: {
-          sitrep,
-          cases,
-          entries,
+          incident: { ...(sitrep.incidents || {}), title: incidentForm.title },
+          reportType: incidentForm.reportType,
+          severity: incidentForm.severity,
+          cases: savedCases,
+          entries: entriesRef.current,
           submitted_at: new Date().toISOString()
         },
         user,
@@ -163,13 +373,19 @@ export default function SitRepWorkspace() {
         .update({
           workflow_stage: 'FOR_REVIEW',
           status: 'SUBMITTED',
-          last_updated_by: user.id,
+          last_updated_by: user?.id,
           updated_at: new Date().toISOString()
         })
         .eq('id', id);
 
-      setStatusMsg({ text: `SitRep advanced to Version ${nextVer} and submitted for Supervisor review.`, type: 'success' });
-      loadWorkspace();
+      const sync = await syncDisasterOperations(id);
+      setStatusMsg({
+        text: sync.ok
+          ? `Report advanced to Version ${nextVersion} and submitted for supervisor review.`
+          : `Report submitted as Version ${nextVersion}, but Disaster Operations could not be updated: ${sync.message}`,
+        type: sync.ok ? 'success' : 'error'
+      });
+      await loadWorkspace();
     } catch (err) {
       setStatusMsg({ text: `Submission failed: ${err.message}`, type: 'error' });
     } finally {
@@ -177,9 +393,8 @@ export default function SitRepWorkspace() {
     }
   };
 
-  // Supervisor Action: Return for Correction
   const handleReturnForCorrection = async () => {
-    const note = prompt('Specify what information or metrics need correction:');
+    const note = window.prompt('Specify what information or metrics need correction:');
     if (!note) return;
 
     setSaving(true);
@@ -204,8 +419,9 @@ export default function SitRepWorkspace() {
         remarks: note
       });
 
-      setStatusMsg({ text: 'Report returned to Encoders with correction instructions.', type: 'success' });
-      loadWorkspace();
+      await syncDisasterOperations(id);
+      setStatusMsg({ text: 'Report returned to encoders with correction instructions.', type: 'success' });
+      await loadWorkspace();
     } catch (err) {
       setStatusMsg({ text: err.message, type: 'error' });
     } finally {
@@ -213,16 +429,22 @@ export default function SitRepWorkspace() {
     }
   };
 
-  // Supervisor Action: Approve SitRep
-  const handleApproveSitRep = async () => {
+  const handleApproveReport = async () => {
     setSaving(true);
     try {
-      const nextVer = await createVersionSnapshot({
+      const nextVersion = await createVersionSnapshot({
         sitrepId: id,
         currentVersion: sitrep.current_version,
-        label: `Version ${sitrep.current_version + 1} - Official Supervisor Approved Version`,
+        label: `Version ${(sitrep.current_version || 1) + 1} - Official supervisor approved version`,
         stage: 'APPROVED',
-        snapshotData: { sitrep, cases, entries, approved_at: new Date().toISOString() },
+        snapshotData: {
+          incident: sitrep.incidents,
+          reportType: incidentForm.reportType,
+          severity: incidentForm.severity,
+          cases: casesRef.current,
+          entries: entriesRef.current,
+          approved_at: new Date().toISOString()
+        },
         user,
         profile
       });
@@ -233,12 +455,13 @@ export default function SitRepWorkspace() {
           workflow_stage: 'APPROVED',
           status: 'APPROVED',
           final_approved_at: new Date().toISOString(),
-          approved_by: user.id
+          approved_by: user?.id
         })
         .eq('id', id);
 
-      setStatusMsg({ text: `SitRep officially approved as Version ${nextVer}.`, type: 'success' });
-      loadWorkspace();
+      await syncDisasterOperations(id);
+      setStatusMsg({ text: `Report officially approved as Version ${nextVersion}.`, type: 'success' });
+      await loadWorkspace();
     } catch (err) {
       setStatusMsg({ text: err.message, type: 'error' });
     } finally {
@@ -246,257 +469,268 @@ export default function SitRepWorkspace() {
     }
   };
 
-  if (loading) return <div className="p-8 text-center text-slate-500">Loading Disaster Workspace...</div>;
+  const handleGeneratePdf = useCallback(async () => {
+    if (!sitrep) return;
+    setPdfGenerating(true);
+    setPdfError(null);
+    try {
+      const pdfBytes = await generateSitRepPdf(sitrep, entries, profile || user);
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      
+      if (pdfBlobUrl) {
+        URL.revokeObjectURL(pdfBlobUrl);
+      }
+      
+      setPdfBlobUrl(url);
+      setStatusMsg({ text: 'PDF generated successfully', type: 'success' });
+    } catch (err) {
+      console.error('PDF generation error:', err);
+      setPdfError(err.message);
+      setStatusMsg({ text: `PDF generation failed: ${err.message}`, type: 'error' });
+    } finally {
+      setPdfGenerating(false);
+    }
+  }, [sitrep, entries, profile, user, pdfBlobUrl]);
+
+  const handleTabChange = async (nextTab) => {
+    setActiveTab(nextTab);
+    if (nextTab === 'PREVIEW') {
+      await handleGeneratePdf();
+    }
+  };
+
+  if (loading) {
+    return <div className="p-8 text-center text-slate-500">Loading report workspace...</div>;
+  }
+
+  if (!sitrep) {
+    return (
+      <div className="p-8 text-center text-slate-500">
+        <p>This report could not be loaded.</p>
+        <button type="button" onClick={() => navigate(-1)} className="mt-3 text-xs font-semibold text-blue-600 hover:underline">
+          Go back
+        </button>
+      </div>
+    );
+  }
+
+  const incident = sitrep.incidents || {};
+  const reportLabel = reportTypeLabel(incidentForm.reportType);
+  const stage = sitrep.workflow_stage || 'DRAFT';
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 sm:p-8 print:p-0 print:bg-white">
-      <div className="max-w-7xl mx-auto space-y-6 print:max-w-none print:m-0 print:space-y-0">
-        
-        {/* Top Control Bar - HIDDEN ON PRINT */}
-        <header className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row justify-between md:items-center gap-4 print:hidden">
-          <div>
-            <button onClick={() => navigate(-1)} className="text-xs font-semibold text-blue-600 hover:underline mb-1">
-              ← Back to Reports
+    <div className="min-h-screen p-4 sm:p-8 print:p-0 print:bg-white">
+      <div className="mx-auto max-w-7xl space-y-6 print:max-w-none print:m-0 print:space-y-0">
+
+        {/* Top control bar - hidden on print */}
+        <header className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:flex-row md:items-start print:hidden">
+          <div className="min-w-0">
+            <button
+              type="button"
+              onClick={() => navigate('/encoder')}
+              className="mb-1 text-xs font-semibold text-blue-600 hover:underline"
+            >
+              ← Back to desk
             </button>
-            <div className="flex items-center gap-3">
-              <h1 className="text-xl font-bold text-slate-900">
-                SitRep #{sitrep?.report_number}: {sitrep?.incidents?.title}
-              </h1>
-              <span className="font-mono font-bold text-xs px-2.5 py-0.5 bg-blue-50 text-blue-800 rounded border border-blue-200">
-                v{sitrep?.current_version || 1}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded bg-blue-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-800">
+                {reportLabel}
               </span>
-              <span
-                className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider ${
-                  sitrep?.workflow_stage === 'APPROVED'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : sitrep?.workflow_stage === 'FOR_REVIEW'
-                    ? 'bg-purple-100 text-purple-800'
-                    : sitrep?.workflow_stage === 'NEEDS_CORRECTION'
-                    ? 'bg-rose-100 text-rose-800'
-                    : 'bg-amber-100 text-amber-800'
-                }`}
-              >
-                {(sitrep?.workflow_stage || 'DRAFT').replace('_', ' ')}
+              <h1 className="truncate text-xl font-bold text-slate-900">
+                {incidentForm.title || incident.title || 'Untitled incident'}
+              </h1>
+              <span className="rounded border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-xs font-bold text-blue-800">
+                v{sitrep.current_version || 1}
+              </span>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${stageStyle(stage)}`}>
+                {stage.replace('_', ' ')}
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-1">
-              Location: <strong>{sitrep?.incidents?.location}</strong> • Calamity Type: <strong>{sitrep?.incidents?.incident_type}</strong>
+            <p className="mt-1 text-xs text-slate-500">
+              {reportLabel} #{sitrep.report_number} · Severity <strong className="text-slate-700">{incidentForm.severity}</strong>
+              {incidentForm.location && (
+                <> · Location <strong className="text-slate-700">{incidentForm.location}</strong></>
+              )}
             </p>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex flex-wrap items-center gap-2">
             <button
+              type="button"
               onClick={handleSaveDraft}
-              disabled={saving}
-              className="px-3.5 py-2 border border-slate-300 text-slate-700 bg-white hover:bg-slate-50 rounded-lg text-xs font-semibold shadow-sm transition-colors"
+              disabled={saving || readOnly}
+              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-sm transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {saving ? 'Saving...' : 'Save Working Draft'}
+              {saving ? 'Saving...' : 'Save inputs'}
             </button>
 
-            {sitrep?.workflow_stage !== 'APPROVED' && (
+            {stage !== 'APPROVED' && (
               <button
+                type="button"
                 onClick={handleSubmitForReview}
-                disabled={saving}
-                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
+                disabled={saving || readOnly}
+                className="rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Submit for Review →
+                Submit for review →
               </button>
             )}
 
-            {isSupervisor && (
+            {isSupervisor && stage !== 'APPROVED' && (
               <>
-                {sitrep?.workflow_stage !== 'APPROVED' && (
-                  <button
-                    onClick={handleReturnForCorrection}
-                    disabled={saving}
-                    className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold transition-colors"
-                  >
-                    Return for Correction
-                  </button>
-                )}
-                {sitrep?.workflow_stage !== 'APPROVED' && (
-                  <button
-                    onClick={handleApproveSitRep}
-                    disabled={saving}
-                    className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
-                  >
-                    Approve SitRep
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleReturnForCorrection}
+                  disabled={saving}
+                  className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50"
+                >
+                  Return for correction
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApproveReport}
+                  disabled={saving}
+                  className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  Approve report
+                </button>
               </>
             )}
           </div>
         </header>
 
-        {/* Correction Notice Banner - HIDDEN ON PRINT */}
-        {sitrep?.workflow_stage === 'NEEDS_CORRECTION' && sitrep?.corrections_note && (
-          <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-xl text-xs flex items-start gap-3 print:hidden">
-            <span className="text-base font-bold">⚠️</span>
+        {stage === 'NEEDS_CORRECTION' && sitrep.corrections_note && (
+          <div className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800 print:hidden">
+            <span className="text-base font-bold">⚠</span>
             <div>
-              <p className="font-bold uppercase tracking-wider">Supervisor Correction Notice</p>
-              <p className="mt-0.5 text-rose-700 leading-relaxed">{sitrep.corrections_note}</p>
+              <p className="font-bold uppercase tracking-wider">Supervisor correction notice</p>
+              <p className="mt-0.5 leading-relaxed text-rose-700">{sitrep.corrections_note}</p>
             </div>
           </div>
         )}
 
         {statusMsg.text && (
           <div
-            className={`p-3 rounded-lg text-xs font-medium border print:hidden ${
+            role="status"
+            className={`rounded-lg border p-3 text-xs font-medium print:hidden ${
               statusMsg.type === 'error'
-                ? 'bg-rose-50 text-rose-700 border-rose-200'
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
             }`}
           >
             {statusMsg.text}
           </div>
         )}
 
-        {/* Workspace Navigation Tabs - HIDDEN ON PRINT */}
-        <div className="flex border-b border-slate-200 bg-white px-4 rounded-t-xl gap-2 overflow-x-auto text-xs font-bold print:hidden">
-          <button
-            onClick={() => setActiveTab('CASES')}
-            className={`py-3 px-3.5 border-b-2 transition-colors ${
-              activeTab === 'CASES' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            1. Incident & Case Intake ({cases.length})
-          </button>
-          <button
-            onClick={() => setActiveTab('DEPARTMENTS')}
-            className={`py-3 px-3.5 border-b-2 transition-colors ${
-              activeTab === 'DEPARTMENTS' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            2. Department Contributions
-          </button>
-          <button
-            onClick={() => setActiveTab('PREVIEW')}
-            className={`py-3 px-3.5 border-b-2 transition-colors ${
-              activeTab === 'PREVIEW' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            3. DROMIC SitRep Preview & PDF
-          </button>
-          <button
-            onClick={() => setActiveTab('VERSIONS')}
-            className={`py-3 px-3.5 border-b-2 transition-colors ${
-              activeTab === 'VERSIONS' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            4. Version History
-          </button>
-          <button
-            onClick={() => setActiveTab('AUDIT')}
-            className={`py-3 px-3.5 border-b-2 transition-colors ${
-              activeTab === 'AUDIT' ? 'border-blue-600 text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            5. Transaction Audit Trail
-          </button>
-        </div>
+        <ReportOperationsCard
+          sitrepId={id}
+          onOpenOperations={() => navigate('/disaster-operations')}
+        />
 
-        {/* Tab 1: Incident & Case Intake */}
-        {activeTab === 'CASES' && (
+        {/* Workspace navigation - hidden on print */}
+        <nav aria-label="Workspace sections" className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm print:hidden">
+          <div className="flex gap-1.5 overflow-x-auto">
+            {TABS.map((tab, index) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => handleTabChange(tab.key)}
+                aria-current={activeTab === tab.key ? 'page' : undefined}
+                className={`flex min-w-fit flex-1 flex-col items-start gap-0.5 rounded-lg px-4 py-2.5 text-left transition-colors ${
+                  activeTab === tab.key ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                <span className="text-xs font-bold">
+                  {index + 1}. {tab.label}
+                </span>
+                <span className={`text-[10px] ${activeTab === tab.key ? 'text-blue-100' : 'text-slate-400'}`}>
+                  {tab.hint}
+                </span>
+              </button>
+            ))}
+          </div>
+        </nav>
+
+        {/* 1. Inputs - one continuous page. Kept mounted so unsaved edits survive tab switches. */}
+        <div className={activeTab === 'INPUTS' ? 'space-y-5' : 'hidden'} aria-hidden={activeTab !== 'INPUTS'}>
+          <IncidentInformationSection
+            value={incidentForm}
+            onChange={(patch) => setIncidentForm((current) => ({ ...current, ...patch }))}
+            readOnly={readOnly}
+            reportNumber={sitrep.report_number}
+          />
+
           <IncidentCasesTable
             cases={cases}
-            setCases={setCases}
+            setCases={(next) => {
+              casesRef.current = typeof next === 'function' ? next(casesRef.current) : next;
+              setCases(casesRef.current);
+            }}
             sitrepId={id}
-            incidentId={sitrep?.incident_id}
-            currentVersion={sitrep?.current_version}
+            incidentId={sitrep.incident_id}
+            currentVersion={sitrep.current_version}
             user={user}
             profile={profile}
-            readOnly={sitrep?.workflow_stage === 'APPROVED' && !isSupervisor}
+            readOnly={readOnly}
+            onDelete={handleDeleteCase}
           />
-        )}
 
-        {/* Tab 2: Department Contributions */}
-        {activeTab === 'DEPARTMENTS' && (
-          <div className="space-y-4">
-            <div className="flex gap-2 border-b border-slate-200 pb-2 bg-white p-3 rounded-lg text-xs font-semibold overflow-x-auto">
-              {['BARANGAY', 'CSWD', 'CGSD', 'CAVD', 'BCWD', 'PAGASA'].map((dept) => (
-                <button
-                  key={dept}
-                  onClick={() => setSelectedDeptTab(dept)}
-                  className={`px-3 py-1.5 rounded-lg transition-colors ${
-                    selectedDeptTab === dept
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  {dept}
-                </button>
-              ))}
-            </div>
+          <DepartmentDataSection
+            sitrepId={id}
+            incidentId={sitrep.incident_id}
+            isSupervisor={isSupervisor}
+            data={deptData}
+            status={entries.CDRRMD?.status || 'NOT_STARTED'}
+            onDataChange={handleDeptDataChange}
+            onSaved={handleDeptDataSaved}
+            user={user}
+          />
+        </div>
 
-            {selectedDeptTab === 'BARANGAY' && (
-              <BarangaySection
-                sitrepId={id}
-                userDepartment={profile?.department}
-                isSupervisor={isSupervisor}
-              />
-            )}
-            {selectedDeptTab === 'CSWD' && (
-              <CSWDSection
-                sitrepId={id}
-                userDepartment={profile?.department}
-                isSupervisor={isSupervisor}
-              />
-            )}
-            {selectedDeptTab === 'CGSD' && (
-              <CGSDSection
-                sitrepId={id}
-                userDepartment={profile?.department}
-                isSupervisor={isSupervisor}
-              />
-            )}
-            {selectedDeptTab === 'CAVD' && (
-              <CAVDSection
-                sitrepId={id}
-                userDepartment={profile?.department}
-                isSupervisor={isSupervisor}
-              />
-            )}
-            {selectedDeptTab === 'BCWD' && (
-              <BCWDSection
-                sitrepId={id}
-                userDepartment={profile?.department}
-                isSupervisor={isSupervisor}
-              />
-            )}
-            {selectedDeptTab === 'PAGASA' && (
-              <PAGASASection
-                sitrepId={id}
-                userDepartment={profile?.department}
-                isSupervisor={isSupervisor}
-              />
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: Official SitRep Preview & Print */}
+        {/* 2. Preview - PDF Preview */}
         {activeTab === 'PREVIEW' && (
           <div className="space-y-4">
-            <div className="flex justify-end print:hidden">
-              <button
-                onClick={() => window.print()}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold transition-colors"
-              >
-                Print / Export SitRep PDF
-              </button>
-            </div>
-            <SitRepDocument
-              sitrep={sitrep}
-              entries={entries}
-              currentUser={profile || user}
-            />
+            {pdfBlobUrl ? (
+              <>
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm print:hidden">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-lg font-bold text-slate-800">SitRep PDF Preview</h2>
+                    <div className="flex items-center gap-2">
+                      {pdfError && (
+                        <span className="text-xs text-rose-600">Error: {pdfError}</span>
+                      )}
+                      <button
+                        onClick={handleGeneratePdf}
+                        disabled={pdfGenerating}
+                        className="px-3 py-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 underline"
+                      >
+                        Regenerate PDF
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <SitRepPdfPreview
+                  pdfUrl={pdfBlobUrl}
+                  className="h-[700px]"
+                  onError={(err) => setPdfError(err.message)}
+                />
+              </>
+            ) : (
+              <div className="flex items-center justify-center h-96 bg-white border border-slate-200 rounded-xl">
+                <div className="flex flex-col items-center gap-4 text-slate-600">
+                  <div className="animate-spin rounded-full h-10 w-10 border-3 border-blue-600 border-t-transparent" />
+                  <p className="text-sm font-medium">Generating PDF preview...</p>
+                  {pdfGenerating && <p className="text-xs text-slate-500">Please wait...</p>}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Tab 4: Version History */}
-        {activeTab === 'VERSIONS' && <VersionHistoryTab sitrepId={id} />}
-
-        {/* Tab 5: Audit Trail */}
-        {activeTab === 'AUDIT' && <TransactionHistoryTab sitrepId={id} />}
+        {/* 3. Version */}
+        {activeTab === 'VERSION' && (
+          <ReportVersionSection sitrepId={id} currentVersion={sitrep.current_version} />
+        )}
       </div>
     </div>
   );

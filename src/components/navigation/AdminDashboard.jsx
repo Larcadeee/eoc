@@ -8,7 +8,7 @@ export default function AdminDashboard() {
   const navigate = useNavigate();
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 sm:p-8 font-sans">
+    <div className="min-h-screen p-6 sm:p-8 font-sans">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Header */}
         <div className="pb-5 border-b border-slate-200">
@@ -28,7 +28,7 @@ export default function AdminDashboard() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div
             onClick={() => navigate('/supervisor')}
-            className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer space-y-2"
+            className="floating-card border border-slate-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer space-y-2"
           >
             <div className="w-10 h-10 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold">
               SR
@@ -41,7 +41,7 @@ export default function AdminDashboard() {
 
           <div
             onClick={() => navigate('/encoder')}
-            className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer space-y-2"
+            className="floating-card border border-slate-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer space-y-2"
           >
             <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold">
               EO
@@ -54,7 +54,7 @@ export default function AdminDashboard() {
 
           <div
             onClick={() => navigate('/weather')}
-            className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer space-y-2"
+            className="floating-card border border-slate-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer space-y-2"
           >
             <div className="w-10 h-10 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center font-bold">
               WH

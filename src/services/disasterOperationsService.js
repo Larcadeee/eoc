@@ -72,9 +72,13 @@ export async function getDisasterOperations({
   month,
   search,
   limit = 25,
-  offset = 0
+  offset = 0,
+  excludeReportRecords = false
 } = {}) {
   let query = supabase.from('disaster_operations').select('*', { count: 'exact' });
+
+  // Report-owned records are listed in their own section of the page.
+  if (excludeReportRecords) query = query.is('sitrep_id', null);
 
   if (disaster_operations) query = query.eq('disaster_operations', disaster_operations);
   if (category) query = query.eq('category', category);

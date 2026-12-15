@@ -7,7 +7,7 @@ export default function AccountPending() {
   const email = user?.email || location.state?.email;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+    <div className="min-h-screen flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white border border-amber-200 rounded-xl shadow-sm p-8 text-center">
         <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto mb-4 font-bold text-xl">
           ⏳

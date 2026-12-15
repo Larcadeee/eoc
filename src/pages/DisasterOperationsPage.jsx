@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { BUTUAN_BARANGAYS } from '../data/ButuanBarangays';
 import DisasterOperationDetailsModal from '../components/disasterOperations/DisasterOperationDetailsModal';
+import ButuanDisasterMap from '../components/map/ButuanDisasterMap';
 import {
   CATEGORY_TYPES,
   DEFAULT_DATA,
@@ -12,6 +13,11 @@ import {
   updateDisasterOperationsRecord,
   validateDisasterOperationsData
 } from '../services/disasterOperationsService';
+import {
+  getReportOperationsRecords,
+  reportTypeLabel,
+  stageStyle
+} from '../services/reportWorkspaceService';
 
 const PAGE_SIZE = 25;
 
@@ -110,11 +116,13 @@ function displayValue(value) {
 
 export default function DisasterOperationsPage() {
   const { user, profile } = useAuth();
+  const navigate = useNavigate();
   const role = (profile?.role || '').toUpperCase();
   const activeProfile = profile?.status === 'ACTIVE';
   const canEdit = activeProfile && ['ADMIN', 'SUPERVISOR', 'ENCODER'].includes(role);
   const canDelete = activeProfile && role === 'ADMIN';
   const [records, setRecords] = useState([]);
+  const [reportRecords, setReportRecords] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -143,13 +151,22 @@ export default function DisasterOperationsPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const result = await getDisasterOperations({
-        ...filters,
-        limit: PAGE_SIZE,
-        offset: page * PAGE_SIZE
-      });
+      const [result, reports] = await Promise.all([
+        getDisasterOperations({
+          ...filters,
+          limit: PAGE_SIZE,
+          offset: page * PAGE_SIZE,
+          excludeReportRecords: true
+        }),
+        getReportOperationsRecords().catch((error) => {
+          // A missing sync function must not block the historical listing.
+          console.error('Unable to load report records:', error);
+          return [];
+        })
+      ]);
       setRecords(result.data);
       setTotal(result.total);
+      setReportRecords(reports);
     } catch (error) {
       setLoadError(error.message || 'Unable to load disaster operation records.');
     } finally {
@@ -355,7 +372,7 @@ export default function DisasterOperationsPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 font-sans text-slate-800 sm:p-8">
+    <div className="min-h-screen p-4 font-sans text-slate-800 sm:p-8">
       <div className="mx-auto max-w-7xl space-y-6">
         <header className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-center">
           <div>
@@ -393,7 +410,104 @@ export default function DisasterOperationsPage() {
           </div>
         )}
 
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        {/* Interactive Incident Map */}
+        <section className="floating-card overflow-hidden border border-slate-200 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="text-sm font-bold text-slate-800">Incident Map</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Visualizing incident cases from active reports across Butuan City barangays.
+              </p>
+            </div>
+            <span className="text-xs text-slate-500">Barangay-level view</span>
+          </div>
+          <ButuanDisasterMap cases={reportRecords} />
+        </section>
+
+        {/* Incident reports: one record per SitRep / Terminal Report workspace */}
+        <section className="floating-card overflow-hidden border border-slate-200 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="text-sm font-bold text-slate-800">Incident reports</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                SitReps and terminal reports raised from the field workspaces.
+              </p>
+            </div>
+            <span className="text-xs text-slate-500">
+              {reportRecords.length} {reportRecords.length === 1 ? 'report' : 'reports'}
+            </span>
+          </div>
+
+          {reportRecords.length === 0 ? (
+            <div className="p-8 text-center">
+              <p className="text-sm font-semibold text-slate-700">No incident reports yet</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Create a new entry from the operations desk to start a SitRep or terminal report.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[900px] text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3 font-bold">Incident</th>
+                    <th className="px-4 py-3 font-bold">Type</th>
+                    <th className="px-4 py-3 font-bold">Severity</th>
+                    <th className="px-4 py-3 font-bold">Stage</th>
+                    <th className="px-4 py-3 font-bold">Version</th>
+                    <th className="px-4 py-3 font-bold">Affected</th>
+                    <th className="px-4 py-3 text-right font-bold">Workspace</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {reportRecords.map((record) => {
+                    const data = record.data || {};
+                    return (
+                      <tr key={record.id} className="align-top hover:bg-slate-50/70">
+                        <td className="max-w-[260px] px-4 py-3">
+                          <div className="font-semibold text-slate-800">{record.disaster_operations}</div>
+                          <div className="mt-0.5 text-[10px] text-slate-500">
+                            Report #{data.report_number || '—'} · {record.date_of_incident || 'no date'}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${
+                            data.report_type === 'TERMINAL'
+                              ? 'bg-slate-100 text-slate-700'
+                              : 'bg-blue-50 text-blue-700'
+                          }`}>
+                            {reportTypeLabel(data.report_type)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-slate-700">{data.severity || '—'}</td>
+                        <td className="px-4 py-3">
+                          <span className={`rounded-full px-2 py-1 text-[10px] font-bold uppercase ${stageStyle(data.workflow_stage)}`}>
+                            {String(data.workflow_stage || 'DRAFT').replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono font-semibold text-slate-700">v{data.current_version || 1}</td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {data.affected_families ?? 0} fam / {data.affected_individuals ?? 0} persons
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/sitrep/${record.sitrep_id}`)}
+                            className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                          >
+                            Open workspace
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="floating-card border border-slate-200 shadow-sm">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-800">Search and filter records</h2>
             <button type="button" onClick={resetFilters} className="text-xs font-semibold text-blue-700 hover:text-blue-900">
@@ -457,7 +571,7 @@ export default function DisasterOperationsPage() {
           </div>
         </section>
 
-        <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <section className="floating-card overflow-hidden border border-slate-200 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
             <h2 className="text-sm font-bold text-slate-800">Operation records</h2>
             <span className="text-xs text-slate-500">{total.toLocaleString()} total records</span>
@@ -500,6 +614,15 @@ export default function DisasterOperationsPage() {
                         >
                           {record.disaster_operations}
                         </button>
+                        {record.sitrep_id && (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/sitrep/${record.sitrep_id}`)}
+                            className="mt-1 block rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-700 hover:bg-blue-100"
+                          >
+                            From report workspace →
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span className="rounded-full bg-blue-50 px-2 py-1 text-[10px] font-bold text-blue-700">

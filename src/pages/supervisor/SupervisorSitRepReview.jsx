@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../../services/supabase/client';
-import SitRepDocument from '../../components/sitrep/SitRepDocument';
+import { getIncidentData } from '../../services/incidentDataService';
+import { generateSitRepPdf } from '../../services/sitrepPdfService';
+import SitRepPdfPreview from '../../components/sitrep/SitRepPdfPreview';
 
 const DEPARTMENTS = ['BARANGAY', 'CSWD', 'CGSD', 'CAVD', 'BCWD', 'PAGASA'];
 
@@ -12,15 +14,29 @@ export default function SupervisorSitRepReview() {
   const [sitrep, setSitrep] = useState(null);
   const [entries, setEntries] = useState({});
   const [loading, setLoading] = useState(true);
-  const [activeView, setActiveView] = useState('review'); // 'review' | 'preview'
+  const [activeView, setActiveView] = useState('review'); // 'review' | 'pdf'
   const [selectedDept, setSelectedDept] = useState(null);
   const [correctionNote, setCorrectionNote] = useState('');
   const [statusMsg, setStatusMsg] = useState({ text: '', type: '' });
   const [updating, setUpdating] = useState(false);
+  
+  // PDF Generation state
+  const [pdfBlobUrl, setPdfBlobUrl] = useState(null);
+  const [pdfGenerating, setPdfGenerating] = useState(false);
+  const [pdfError, setPdfError] = useState(null);
 
   useEffect(() => {
     fetchReviewData();
   }, [id]);
+
+  // Clean up blob URL on unmount
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrl) {
+        URL.revokeObjectURL(pdfBlobUrl);
+      }
+    };
+  }, [pdfBlobUrl]);
 
   const fetchReviewData = async () => {
     try {
@@ -34,18 +50,27 @@ export default function SupervisorSitRepReview() {
       if (repErr) throw repErr;
       setSitrep(rep);
 
-      const { data: entryRows, error: entryErr } = await supabase
-        .from('sitrep_department_entries')
-        .select('*')
-        .eq('sitrep_id', id);
-
-      if (entryErr) throw entryErr;
-
-      const map = {};
-      entryRows.forEach((r) => {
-        map[r.department] = r;
-      });
-      setEntries(map);
+      // Fetch unified incident data
+      let incidentData = null;
+      try {
+        incidentData = await getIncidentData(id);
+      } catch (dataErr) {
+        // Table might not exist yet
+        console.warn('incident_data table not available:', dataErr.message);
+      }
+      if (incidentData) {
+        // Convert to entries format for backward compatibility with UI
+        const map = {
+          CDRRMD: {
+            sitrep_id: id,
+            department: 'CDRRMD',
+            status: incidentData.status || 'NOT_STARTED',
+            data: incidentData,
+            corrections_note: incidentData.corrections_note || ''
+          }
+        };
+        setEntries(map);
+      }
     } catch (err) {
       console.error(err);
       setStatusMsg({ text: err.message, type: 'error' });
@@ -54,7 +79,7 @@ export default function SupervisorSitRepReview() {
     }
   };
 
-  const handleReturnSection = async (deptKey) => {
+  const handleReturnSection = async () => {
     if (!correctionNote.trim()) {
       alert('Please enter a note explaining what needs correction.');
       return;
@@ -62,16 +87,15 @@ export default function SupervisorSitRepReview() {
     setUpdating(true);
     try {
       const { error } = await supabase
-        .from('sitrep_department_entries')
+        .from('incident_data')
         .update({
           status: 'NEEDS_CORRECTION',
           corrections_note: correctionNote
         })
-        .eq('sitrep_id', id)
-        .eq('department', deptKey);
+        .eq('sitrep_id', id);
 
       if (error) throw error;
-      setStatusMsg({ text: `${deptKey} section returned for correction.`, type: 'success' });
+      setStatusMsg({ text: 'Incident data returned for correction.', type: 'success' });
       setSelectedDept(null);
       setCorrectionNote('');
       fetchReviewData();
@@ -104,9 +128,39 @@ export default function SupervisorSitRepReview() {
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  const handleGeneratePdf = useCallback(async () => {
+    if (!sitrep) return;
+    setPdfGenerating(true);
+    setPdfError(null);
+    try {
+      const pdfBytes = await generateSitRepPdf(sitrep, entries, {});
+      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      
+      // Revoke previous URL if exists
+      if (pdfBlobUrl) {
+        URL.revokeObjectURL(pdfBlobUrl);
+      }
+      
+      setPdfBlobUrl(url);
+      setActiveView('pdf');
+      setStatusMsg({ text: 'PDF generated successfully', type: 'success' });
+    } catch (err) {
+      console.error('PDF generation error:', err);
+      setPdfError(err.message);
+      setStatusMsg({ text: `PDF generation failed: ${err.message}`, type: 'error' });
+    } finally {
+      setPdfGenerating(false);
+    }
+  }, [sitrep, entries, pdfBlobUrl]);
+
+  const handlePdfClose = useCallback(() => {
+    if (pdfBlobUrl) {
+      URL.revokeObjectURL(pdfBlobUrl);
+      setPdfBlobUrl(null);
+    }
+    setActiveView('review');
+  }, [pdfBlobUrl]);
 
   if (loading) {
     return <div className="p-8 text-center text-slate-500 font-medium">Loading Supervisor Review Workspace...</div>;
@@ -130,20 +184,18 @@ export default function SupervisorSitRepReview() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setActiveView(activeView === 'review' ? 'preview' : 'review')}
-            className="px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-semibold hover:bg-slate-50"
+            onClick={() => {
+              if (activeView === 'review') {
+                handleGeneratePdf();
+              } else {
+                handlePdfClose();
+              }
+            }}
+            disabled={pdfGenerating}
+            className="px-3.5 py-2 border border-slate-300 rounded-lg text-sm font-semibold hover:bg-slate-50 disabled:opacity-50"
           >
-            {activeView === 'review' ? 'Preview SitRep Document' : 'View Department Checklist'}
+            {activeView === 'review' ? 'Generate PDF Preview' : 'View Department Checklist'}
           </button>
-
-          {activeView === 'preview' && (
-            <button
-              onClick={handlePrint}
-              className="px-3.5 py-2 bg-slate-800 text-white rounded-lg text-sm font-semibold hover:bg-slate-900"
-            >
-              Print / Export PDF
-            </button>
-          )}
 
           {sitrep?.workflow_status !== 'APPROVED' && (
             <button
@@ -256,8 +308,39 @@ export default function SupervisorSitRepReview() {
           )}
         </div>
       ) : (
-        /* Preview Document View */
-        <SitRepDocument sitrep={sitrep} entries={entries} />
+        /* PDF Preview View */
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm print:hidden">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-800">SitRep PDF Preview</h2>
+              <div className="flex items-center gap-2">
+                {pdfError && (
+                  <span className="text-xs text-rose-600">Error: {pdfError}</span>
+                )}
+                <button
+                  onClick={handleGeneratePdf}
+                  disabled={pdfGenerating}
+                  className="px-3 py-1.5 text-xs font-semibold text-blue-600 hover:text-blue-800 underline"
+                >
+                  Regenerate PDF
+                </button>
+                <button
+                  onClick={handlePdfClose}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-slate-800 underline"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+          {pdfBlobUrl && (
+            <SitRepPdfPreview
+              pdfUrl={pdfBlobUrl}
+              className="h-[700px]"
+              onError={(err) => setPdfError(err.message)}
+            />
+          )}
+        </div>
       )}
     </div>
   );

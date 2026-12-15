@@ -1,43 +1,33 @@
-import React, { useState, useEffect } from 'react';
+// src/components/sitrep/BCWDSection.jsx
+import React, { useState } from 'react';
 import { supabase } from '../../services/supabase/client';
 import { BUTUAN_BARANGAYS } from '../../data/ButuanBarangays';
 
-export default function BCWDSection({ sitrepId, userDepartment, isSupervisor }) {
-  const [loading, setLoading] = useState(true);
+export default function BCWDSection({
+  sitrepId,
+  userDepartment,
+  isSupervisor,
+  data,
+  status = 'NOT_STARTED',
+  onDataChange,
+  onSaved
+}) {
   const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState('NOT_STARTED');
-  const [waterInterrupts, setWaterInterrupts] = useState([]);
   const [msg, setMsg] = useState({ text: '', type: '' });
+  const [waterInterrupts, setWaterInterruptsState] = useState(
+    Array.isArray(data?.water_interruptions) ? data.water_interruptions : []
+  );
 
+  const sectionStatus = status || 'NOT_STARTED';
   const canEdit = isSupervisor || userDepartment === 'BCWD';
 
-  useEffect(() => {
-    async function loadData() {
-      setLoading(true);
-      try {
-        const { data, error } = await supabase
-          .from('sitrep_department_entries')
-          .select('*')
-          .eq('sitrep_id', sitrepId)
-          .eq('department', 'BCWD')
-          .maybeSingle();
-
-        if (error) throw error;
-        if (data) {
-          setStatus(data.status || 'NOT_STARTED');
-          const entry = data.data || {};
-          setWaterInterrupts(Array.isArray(entry.water_interruptions) ? entry.water_interruptions : []);
-        }
-      } catch (err) {
-        setMsg({ text: err.message, type: 'error' });
-      } finally {
-        setLoading(false);
-      }
-    }
-    if (sitrepId) loadData();
-  }, [sitrepId]);
+  const setWaterInterrupts = (next) => {
+    setWaterInterruptsState(next);
+    if (onDataChange) onDataChange({ ...data, water_interruptions: next });
+  };
 
   const handleSave = async (newStatus) => {
+    if (!canEdit) return;
     setSaving(true);
     setMsg({ text: '', type: '' });
     try {
@@ -54,8 +44,8 @@ export default function BCWDSection({ sitrepId, userDepartment, isSupervisor }) 
         .upsert(payload, { onConflict: 'sitrep_id,department' });
 
       if (error) throw error;
-      setStatus(newStatus);
-      setMsg({ text: newStatus === 'COMPLETED' ? 'Submitted to Supervisor!' : 'Draft saved.', type: 'success' });
+      setMsg({ text: newStatus === 'COMPLETED' ? 'Submitted to supervisor.' : 'Draft saved.', type: 'success' });
+      if (onSaved) onSaved({ ...data, water_interruptions: waterInterrupts }, newStatus);
     } catch (err) {
       setMsg({ text: `Failed: ${err.message}`, type: 'error' });
     } finally {
@@ -63,104 +53,104 @@ export default function BCWDSection({ sitrepId, userDepartment, isSupervisor }) 
     }
   };
 
-  if (loading) return <div className="p-6 text-center text-slate-400">Loading BCWD data...</div>;
-
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {!canEdit && (
-        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2.5 rounded-lg text-xs font-medium">
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800">
           You are viewing the <strong>BCWD</strong> section in read-only mode.
         </div>
       )}
 
       {msg.text && (
-        <div className={`p-3 rounded-lg text-xs font-medium border ${msg.type === 'error' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
+        <div className={`rounded-lg border p-3 text-xs font-medium ${msg.type === 'error' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
           {msg.text}
         </div>
       )}
 
-      <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div>
           <h4 className="text-sm font-bold text-slate-900">Butuan City Water District (BCWD)</h4>
           <p className="text-xs text-slate-500">Water supply distribution and service outage tracking</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : status === 'IN_PROGRESS' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>
-            {status.replace('_', ' ')}
+          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${sectionStatus === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : sectionStatus === 'IN_PROGRESS' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>
+            {sectionStatus.replace('_', ' ')}
           </span>
           {canEdit && (
             <div className="flex gap-2">
-              <button type="button" onClick={() => handleSave('IN_PROGRESS')} disabled={saving} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold">
-                {saving ? 'Saving...' : 'Save Draft'}
+              <button type="button" onClick={() => handleSave('IN_PROGRESS')} disabled={saving} className="rounded bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200">
+                {saving ? 'Saving...' : 'Save draft'}
               </button>
-              <button type="button" onClick={() => handleSave('COMPLETED')} disabled={saving} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-semibold shadow-sm">
-                Submit for Review
+              <button type="button" onClick={() => handleSave('COMPLETED')} disabled={saving} className="rounded bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700">
+                Submit for review
               </button>
             </div>
           )}
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-3">
-        <div className="flex justify-between items-center">
-          <h5 className="text-xs font-bold text-slate-800 uppercase">1. Water Supply Disruptions</h5>
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex items-center justify-between">
+          <h5 className="text-xs font-bold uppercase text-slate-800">1. Water supply disruptions</h5>
           {canEdit && (
-            <button type="button" onClick={() => setWaterInterrupts([...waterInterrupts, { barangay: BUTUAN_BARANGAYS[0] || '', status: 'OUTAGE', remarks: '' }])} className="px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded text-xs font-semibold">
-              + Add Water Outage
+            <button type="button" onClick={() => setWaterInterrupts([...waterInterrupts, { barangay: BUTUAN_BARANGAYS[0] || '', status: 'OUTAGE', remarks: '' }])} className="rounded bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100">
+              + Add water outage
             </button>
           )}
         </div>
-        <table className="w-full text-xs text-left">
-          <thead className="bg-slate-50 text-slate-700 font-semibold border-y">
-            <tr>
-              <th className="p-2">Service Barangay</th>
-              <th className="p-2">Supply Status</th>
-              <th className="p-2">Action / Remarks</th>
-              {canEdit && <th className="p-2 w-10"></th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {waterInterrupts.length === 0 ? (
-              <tr><td colSpan={4} className="p-4 text-center text-slate-400 italic">Water distribution normal across all zones.</td></tr>
-            ) : (
-              waterInterrupts.map((w, i) => (
-                <tr key={i}>
-                  <td className="p-2">
-                    {canEdit ? (
-                      <select value={w.barangay} onChange={(e) => {
-                        const copy = [...waterInterrupts]; copy[i].barangay = e.target.value; setWaterInterrupts(copy);
-                      }} className="w-full border rounded p-1 bg-white">
-                        {BUTUAN_BARANGAYS.map((b) => <option key={b} value={b}>{b}</option>)}
-                      </select>
-                    ) : w.barangay}
-                  </td>
-                  <td className="p-2">
-                    {canEdit ? (
-                      <select value={w.status} onChange={(e) => {
-                        const copy = [...waterInterrupts]; copy[i].status = e.target.value; setWaterInterrupts(copy);
-                      }} className="w-full border rounded p-1 bg-white font-medium">
-                        <option value="OUTAGE">INTERRUPTED / LOW PRESSURE</option>
-                        <option value="RESTORED">RESTORED</option>
-                      </select>
-                    ) : w.status}
-                  </td>
-                  <td className="p-2">
-                    {canEdit ? (
-                      <input type="text" placeholder="Taguibo River turbidity shutdown" value={w.remarks} onChange={(e) => {
-                        const copy = [...waterInterrupts]; copy[i].remarks = e.target.value; setWaterInterrupts(copy);
-                      }} className="w-full border rounded p-1" />
-                    ) : w.remarks}
-                  </td>
-                  {canEdit && (
-                    <td className="p-2 text-right">
-                      <button type="button" onClick={() => setWaterInterrupts(waterInterrupts.filter((_, idx) => idx !== i))} className="text-rose-600 font-bold">✕</button>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-y bg-slate-50 font-semibold text-slate-700">
+              <tr>
+                <th className="p-2">Service barangay</th>
+                <th className="p-2">Supply status</th>
+                <th className="p-2">Action / remarks</th>
+                {canEdit && <th className="w-10 p-2"></th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {waterInterrupts.length === 0 ? (
+                <tr><td colSpan={4} className="p-4 text-center italic text-slate-400">Water distribution normal across all zones.</td></tr>
+              ) : (
+                waterInterrupts.map((w, i) => (
+                  <tr key={i}>
+                    <td className="p-2">
+                      {canEdit ? (
+                        <select value={w.barangay} onChange={(e) => {
+                          const copy = [...waterInterrupts]; copy[i] = { ...copy[i], barangay: e.target.value }; setWaterInterrupts(copy);
+                        }} className="w-full rounded border bg-white p-1">
+                          {BUTUAN_BARANGAYS.map((b) => <option key={b} value={b}>{b}</option>)}
+                        </select>
+                      ) : w.barangay}
                     </td>
-                  )}
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+                    <td className="p-2">
+                      {canEdit ? (
+                        <select value={w.status} onChange={(e) => {
+                          const copy = [...waterInterrupts]; copy[i] = { ...copy[i], status: e.target.value }; setWaterInterrupts(copy);
+                        }} className="w-full rounded border bg-white p-1 font-medium">
+                          <option value="OUTAGE">Interrupted / low pressure</option>
+                          <option value="RESTORED">Restored</option>
+                        </select>
+                      ) : w.status}
+                    </td>
+                    <td className="p-2">
+                      {canEdit ? (
+                        <input type="text" placeholder="Taguibo River turbidity shutdown" value={w.remarks} onChange={(e) => {
+                          const copy = [...waterInterrupts]; copy[i] = { ...copy[i], remarks: e.target.value }; setWaterInterrupts(copy);
+                        }} className="w-full rounded border p-1" />
+                      ) : w.remarks}
+                    </td>
+                    {canEdit && (
+                      <td className="p-2 text-right">
+                        <button type="button" onClick={() => setWaterInterrupts(waterInterrupts.filter((_, idx) => idx !== i))} className="font-bold text-rose-600">✕</button>
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

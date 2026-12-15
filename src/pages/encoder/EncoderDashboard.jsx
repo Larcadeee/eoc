@@ -1,26 +1,22 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../../services/supabase/client';
 import { useAuth } from '../../context/AuthContext';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { BUTUAN_BARANGAYS } from '../../data/ButuanBarangays';
-import { createVersionSnapshot } from '../../services/sitrepAuditService';
-
+import {
+  HAZARD_TYPES,
+  REPORT_TYPES,
+  SEVERITY_LEVELS,
+  SEVERITY_STYLES,
+  createIncidentReport
+} from '../../services/reportWorkspaceService';
+import { getIncidentData } from '../../services/incidentDataService';
 export default function EncoderDashboard() {
-  const navigate = useNavigate();
   const { user, profile, signOut } = useAuth();
 
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterStage, setFilterStage] = useState('ALL');
-  const [showCreateModal, setShowCreateModal] = useState(false);
-  const [creating, setCreating] = useState(false);
-
-  // Calamity Creation Form (CDRRMD / Primary Encoders)
-  const [title, setTitle] = useState('');
-  const [incidentType, setIncidentType] = useState('FLOOD');
-  const [severity, setSeverity] = useState('MODERATE');
-  const [initialBarangay, setInitialBarangay] = useState(BUTUAN_BARANGAYS[0] || 'AGAO');
-  const [overview, setOverview] = useState('');
 
   // Department and clearance verification
   const userDept = profile?.department || 'CDRRMD';
@@ -36,13 +32,32 @@ export default function EncoderDashboard() {
         .from('situation_reports')
         .select(`
           *,
-          incidents (id, title, location, severity, incident_type, is_active),
-          sitrep_department_entries (id, department, status, updated_at)
+          incidents (id, title, location, severity, incident_type, is_active)
         `)
         .order('updated_at', { ascending: false });
 
       if (error) throw error;
-      setReports(data || []);
+
+      // Fetch incident data for each report
+      const reportsWithData = await Promise.all(
+        (data || []).map(async (report) => {
+          try {
+            const incidentData = await getIncidentData(report.id);
+            return {
+              ...report,
+              incident_data: incidentData
+            };
+          } catch (dataErr) {
+            // Table might not exist yet
+            return {
+              ...report,
+              incident_data: null
+            };
+          }
+        })
+      );
+
+      setReports(reportsWithData);
     } catch (err) {
       console.error('Failed to load operational reports:', err);
     } finally {
@@ -54,107 +69,13 @@ export default function EncoderDashboard() {
     loadOperationalReports();
   }, []);
 
-  const handleCreateUnifiedDisaster = async (e) => {
-    e.preventDefault();
-    if (!canCreateDisaster) return;
-    setCreating(true);
-
-    try {
-      const { data: incData, error: incErr } = await supabase
-        .from('incidents')
-        .insert([
-          {
-            title,
-            incident_type: incidentType,
-            severity,
-            location: initialBarangay,
-            description: overview,
-            created_by: user.id,
-            is_active: true,
-          },
-        ])
-        .select()
-        .single();
-
-      if (incErr) throw incErr;
-
-      const nextReportNum = reports.length + 1;
-      const { data: repData, error: repErr } = await supabase
-        .from('situation_reports')
-        .insert([
-          {
-            incident_id: incData.id,
-            report_number: nextReportNum,
-            summary: overview || `Initial situational monitoring on ${title}.`,
-            affected_families: 0,
-            affected_individuals: 0,
-            evacuation_centers_active: 0,
-            current_version: 1,
-            workflow_stage: 'DRAFT',
-            status: 'DRAFT',
-            encoded_by: user.id,
-            last_updated_by: user.id,
-          },
-        ])
-        .select()
-        .single();
-
-      if (repErr) throw repErr;
-
-      const depts = ['BARANGAY', 'CSWD', 'CGSD', 'CAVD', 'BCWD', 'PAGASA'];
-      await supabase.from('sitrep_department_entries').insert(
-        depts.map((d) => ({
-          sitrep_id: repData.id,
-          department: d,
-          status: 'NOT_STARTED',
-          data: {},
-        }))
-      );
-
-      await createVersionSnapshot({
-        sitrepId: repData.id,
-        currentVersion: 0,
-        label: 'Version 1 - Disaster Baseline Initialized',
-        stage: 'DRAFT',
-        snapshotData: { incident: incData, cases: [], departments: {} },
-        user,
-        profile,
-      });
-
-      navigate(`/sitrep/${repData.id}`);
-    } catch (err) {
-      alert(`Initialization failed: ${err.message}`);
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const getDepartmentMandate = (dept) => {
-    switch (dept) {
-      case 'BCWD':
-        return 'Responsible for monitoring water supply interruptions, restoration schedules, and pumping station statuses across service barangays.';
-      case 'CSWD':
-        return 'Responsible for evacuation center headcounts, displaced population demographics, and vulnerable sector needs.';
-      case 'CGSD':
-        return 'Responsible for road and bridge passability, infrastructure clearance, and electrical power lifeline statuses.';
-      case 'CAVD':
-        return 'Responsible for monitoring agricultural crop damages, inundation levels, and affected rural sitios.';
-      case 'PAGASA':
-        return 'Responsible for synoptic weather forecasts, Doppler radar bulletins, and tropical cyclone wind signals.';
-      case 'BARANGAY':
-        return 'Responsible for ground-level affected families, individuals, and damaged housing counts.';
-      default:
-        return 'Central Emergency Operations Center field data coordination and report compilation.';
-    }
-  };
-
   const filteredReports = reports.filter((r) => {
     if (filterStage === 'ALL') return true;
     return r.workflow_stage === filterStage;
   });
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 sm:p-8">
+    <div className="min-h-screen p-6 sm:p-8">
       <div className="max-w-7xl mx-auto space-y-6">
         {/* Navigation & Header */}
         <header className="flex flex-col sm:flex-row justify-between sm:items-center pb-5 border-b border-slate-200 gap-4">
@@ -183,13 +104,13 @@ export default function EncoderDashboard() {
             </Link>
             {/* Strictly only visible for CDRRMD, Supervisor, or Admin */}
             {canCreateDisaster && (
-              <button
-                onClick={() => setShowCreateModal(true)}
+              <Link
+                to="/encoder/new-entry"
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-sm flex items-center gap-1.5 transition-colors"
               >
                 <span>+</span>
                 <span> New Entry</span>
-              </button>
+              </Link>
             )}
 
             <button
@@ -201,31 +122,28 @@ export default function EncoderDashboard() {
           </div>
         </header>
 
-
-
-
         {/* Operational KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-slate-500">Active Calamity Records</div>
             <div className="text-2xl font-bold text-slate-900 mt-1">{reports.length}</div>
 
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-amber-600">Working Drafts</div>
             <div className="text-2xl font-bold text-amber-600 mt-1">
               {reports.filter((r) => r.workflow_stage === 'DRAFT').length}
             </div>
 
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-purple-600">Under Review</div>
             <div className="text-2xl font-bold text-purple-600 mt-1">
               {reports.filter((r) => r.workflow_stage === 'FOR_REVIEW').length}
             </div>
 
           </div>
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
+          <div className="floating-card border border-slate-200 shadow-sm">
             <div className="text-[11px] font-semibold uppercase text-rose-600">Needs Correction</div>
             <div className="text-2xl font-bold text-rose-600 mt-1">
               {reports.filter((r) => r.workflow_stage === 'NEEDS_CORRECTION').length}
@@ -235,7 +153,7 @@ export default function EncoderDashboard() {
         </div>
 
         {/* Central Disaster Roster Table */}
-        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+        <div className="floating-card border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900">Active Calamity & SitRep Records</h2>
@@ -290,9 +208,11 @@ export default function EncoderDashboard() {
                   </tr>
                 ) : (
                   filteredReports.map((r) => {
-                    const depts = r.sitrep_department_entries || [];
-                    const completedDepts = depts.filter((d) => d.status === 'COMPLETED').length;
-                    const completionPct = Math.round((completedDepts / 6) * 100);
+                    const incidentData = r.incident_data;
+                    const status = incidentData?.status || 'NOT_STARTED';
+                    const isCompleted = status === 'COMPLETED';
+                    const isInProgress = status === 'IN_PROGRESS';
+                    const completionPct = isCompleted ? 100 : isInProgress ? 50 : 0;
 
                     return (
                       <tr key={r.id} className="hover:bg-slate-50/70 transition-colors">
@@ -304,7 +224,8 @@ export default function EncoderDashboard() {
                             {r.incidents?.title}
                           </div>
                           <div className="text-[11px] text-slate-400">
-                            {r.incidents?.location} • <span className="font-semibold">{r.incidents?.severity}</span>
+                            {r.report_type === 'TERMINAL' ? 'Terminal Report' : 'Situational Report'} • Severity{' '}
+                            <span className="font-semibold">{r.incidents?.severity}</span> • {r.incidents?.location}
                           </div>
                         </td>
 
@@ -336,7 +257,7 @@ export default function EncoderDashboard() {
 
                         <td className="px-4 py-4">
                           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
-                            <span>{completedDepts} of 6 Submitted</span>
+                            <span>Unified Data: {status.replace('_', ' ')}</span>
                             <span>{completionPct}%</span>
                           </div>
                           <div className="w-36 h-2 bg-slate-200 rounded-full overflow-hidden">
@@ -346,21 +267,18 @@ export default function EncoderDashboard() {
                             />
                           </div>
                           <div className="flex gap-1 mt-1.5 text-[9px] font-mono">
-                            {depts.map((d) => (
-                              <span
-                                key={d.department}
-                                title={`${d.department}: ${d.status}`}
-                                className={`px-1 rounded ${
-                                  d.status === 'COMPLETED'
-                                    ? 'bg-emerald-100 text-emerald-700'
-                                    : d.status === 'IN_PROGRESS'
-                                    ? 'bg-blue-100 text-blue-700'
-                                    : 'bg-slate-100 text-slate-400'
-                                }`}
-                              >
-                                {d.department.slice(0, 3)}
-                              </span>
-                            ))}
+                            <span
+                              title={`Incident Data: ${status}`}
+                              className={`px-1 rounded ${
+                                isCompleted
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : isInProgress
+                                  ? 'bg-blue-100 text-blue-700'
+                                  : 'bg-slate-100 text-slate-400'
+                              }`}
+                            >
+                              DATA
+                            </span>
                           </div>
                         </td>
 
@@ -372,13 +290,13 @@ export default function EncoderDashboard() {
                         </td>
 
                         <td className="px-5 py-4 text-right whitespace-nowrap">
-                          <button
-                            onClick={() => navigate(`/sitrep/${r.id}`)}
+                          <Link
+                            to={`/sitrep/${r.id}`}
                             className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm inline-flex items-center gap-1.5 transition-colors"
                           >
                             <span>Open Workspace</span>
                             <span>&rarr;</span>
-                          </button>
+                          </Link>
                         </td>
                       </tr>
                     );
@@ -388,118 +306,6 @@ export default function EncoderDashboard() {
             </table>
           </div>
         </div>
-
-        {/* Modal: Create Unified Disaster (Strictly Guarded for Authorized Users) */}
-        {canCreateDisaster && showCreateModal && (
-          <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-4">
-              <div>
-                <h3 className="text-lg font-bold text-slate-900">Create Unified Disaster Record</h3>
-                <p className="text-xs text-slate-500">
-                  Initializes the central calamity database entry, baseline SitRep, and initial version tracking.
-                </p>
-              </div>
-
-              <form onSubmit={handleCreateUnifiedDisaster} className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Event Title *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Typhoon Bising / Agusan River Overflow"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                      Type
-                    </label>
-                    <select
-                      value={incidentType}
-                      onChange={(e) => setIncidentType(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg outline-none bg-white"
-                    >
-                      <option value="FLOOD">FLOOD</option>
-                      <option value="TYPHOON">TYPHOON</option>
-                      <option value="LANDSLIDE">LANDSLIDE</option>
-                      <option value="EARTHQUAKE">EARTHQUAKE</option>
-                      <option value="FIRE">FIRE</option>
-                      <option value="OTHER">OTHER</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                      Severity
-                    </label>
-                    <select
-                      value={severity}
-                      onChange={(e) => setSeverity(e.target.value)}
-                      className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg outline-none bg-white"
-                    >
-                      <option value="LOW">LOW</option>
-                      <option value="MODERATE">MODERATE</option>
-                      <option value="HIGH">HIGH</option>
-                      <option value="CRITICAL">CRITICAL</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Primary Affected Barangay *
-                  </label>
-                  <select
-                    value={initialBarangay}
-                    onChange={(e) => setInitialBarangay(e.target.value)}
-                    className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg outline-none bg-white"
-                  >
-                    {BUTUAN_BARANGAYS.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Operational Context & Summary
-                  </label>
-                  <textarea
-                    rows={3}
-                    placeholder="Enter initial situational observations..."
-                    value={overview}
-                    onChange={(e) => setOverview(e.target.value)}
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
-                  />
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateModal(false)}
-                    className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={creating}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-sm"
-                  >
-                    {creating ? 'Initializing...' : 'Initialize & Open Workspace'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

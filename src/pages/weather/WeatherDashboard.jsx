@@ -5,7 +5,7 @@ export default function WeatherDashboard() {
   const [activeTab, setActiveTab] = useState('weather');
 
   return (
-    <div className="min-h-screen bg-slate-50 p-6 font-sans">
+    <div className="min-h-screen p-6 font-sans">
       <div className="max-w-7xl mx-auto space-y-4">
         
         {/* Tab Bar Header */}

@@ -1,61 +1,77 @@
-import React, { useState, useEffect } from 'react';
+// src/components/sitrep/PAGASASection.jsx
+import React, { useState } from 'react';
 import { supabase } from '../../services/supabase/client';
 
-export default function PAGASASection({ sitrepId, userDepartment, isSupervisor }) {
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [status, setStatus] = useState('NOT_STARTED');
-  const [bulletinNum, setBulletinNum] = useState('');
-  const [signalLevel, setSignalLevel] = useState('None');
-  const [rainfall24h, setRainfall24h] = useState('');
-  const [forecast, setForecast] = useState('');
-  const [msg, setMsg] = useState({ text: '', type: '' });
+const FIELD_CLASS =
+  'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100';
 
+export default function PAGASASection({
+  sitrepId,
+  userDepartment,
+  isSupervisor,
+  data,
+  status = 'NOT_STARTED',
+  onDataChange,
+  onSaved
+}) {
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState({ text: '', type: '' });
+  const [bulletinNum, setBulletinNumState] = useState(data?.bulletin_number || '');
+  const [signalLevel, setSignalLevelState] = useState(data?.signal_level || 'None');
+  const [rainfall24h, setRainfall24hState] = useState(data?.rainfall_24h || '');
+  const [forecast, setForecastState] = useState(data?.forecast || '');
+
+  const sectionStatus = status || 'NOT_STARTED';
   const canEdit = isSupervisor || userDepartment === 'PAGASA';
 
-  useEffect(() => {
-    async function loadData() {
-      setLoading(true);
-      try {
-        const { data, error } = await supabase
-          .from('sitrep_department_entries')
-          .select('*')
-          .eq('sitrep_id', sitrepId)
-          .eq('department', 'PAGASA')
-          .maybeSingle();
-
-        if (error) throw error;
-        if (data) {
-          setStatus(data.status || 'NOT_STARTED');
-          const entry = data.data || {};
-          setBulletinNum(entry.bulletin_number || '');
-          setSignalLevel(entry.signal_level || 'None');
-          setRainfall24h(entry.rainfall_24h || '');
-          setForecast(entry.forecast || '');
-        }
-      } catch (err) {
-        setMsg({ text: err.message, type: 'error' });
-      } finally {
-        setLoading(false);
-      }
+  const emit = (next) => {
+    if (onDataChange) {
+      onDataChange({
+        ...data,
+        bulletin_number: next.bulletinNum,
+        signal_level: next.signalLevel,
+        rainfall_24h: next.rainfall24h,
+        forecast: next.forecast
+      });
     }
-    if (sitrepId) loadData();
-  }, [sitrepId]);
+  };
+
+  const setBulletinNum = (value) => {
+    setBulletinNumState(value);
+    emit({ bulletinNum: value, signalLevel, rainfall24h, forecast });
+  };
+
+  const setSignalLevel = (value) => {
+    setSignalLevelState(value);
+    emit({ bulletinNum, signalLevel: value, rainfall24h, forecast });
+  };
+
+  const setRainfall24h = (value) => {
+    setRainfall24hState(value);
+    emit({ bulletinNum, signalLevel, rainfall24h: value, forecast });
+  };
+
+  const setForecast = (value) => {
+    setForecastState(value);
+    emit({ bulletinNum, signalLevel, rainfall24h, forecast: value });
+  };
 
   const handleSave = async (newStatus) => {
+    if (!canEdit) return;
     setSaving(true);
     setMsg({ text: '', type: '' });
     try {
+      const payloadData = {
+        bulletin_number: bulletinNum,
+        signal_level: signalLevel,
+        rainfall_24h: rainfall24h,
+        forecast
+      };
       const payload = {
         sitrep_id: sitrepId,
         department: 'PAGASA',
         status: newStatus,
-        data: {
-          bulletin_number: bulletinNum,
-          signal_level: signalLevel,
-          rainfall_24h: rainfall24h,
-          forecast
-        },
+        data: payloadData,
         updated_at: new Date().toISOString()
       };
 
@@ -64,8 +80,8 @@ export default function PAGASASection({ sitrepId, userDepartment, isSupervisor }
         .upsert(payload, { onConflict: 'sitrep_id,department' });
 
       if (error) throw error;
-      setStatus(newStatus);
-      setMsg({ text: newStatus === 'COMPLETED' ? 'Submitted to Supervisor!' : 'Draft saved.', type: 'success' });
+      setMsg({ text: newStatus === 'COMPLETED' ? 'Submitted to supervisor.' : 'Draft saved.', type: 'success' });
+      if (onSaved) onSaved(payloadData, newStatus);
     } catch (err) {
       setMsg({ text: `Failed: ${err.message}`, type: 'error' });
     } finally {
@@ -73,72 +89,93 @@ export default function PAGASASection({ sitrepId, userDepartment, isSupervisor }
     }
   };
 
-  if (loading) return <div className="p-6 text-center text-slate-400">Loading PAGASA data...</div>;
-
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {!canEdit && (
-        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2.5 rounded-lg text-xs font-medium">
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800">
           You are viewing the <strong>PAGASA</strong> section in read-only mode.
         </div>
       )}
 
       {msg.text && (
-        <div className={`p-3 rounded-lg text-xs font-medium border ${msg.type === 'error' ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200'}`}>
+        <div className={`rounded-lg border p-3 text-xs font-medium ${msg.type === 'error' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-700'}`}>
           {msg.text}
         </div>
       )}
 
-      <div className="flex justify-between items-center bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div>
-          <h4 className="text-sm font-bold text-slate-900">PAGASA Synoptic & Weather Desk</h4>
-          <p className="text-xs text-slate-500">Meteorological bulletins, rainfall readings, and warning signals</p>
+          <h4 className="text-sm font-bold text-slate-900">DOST-PAGASA Weather Bulletins</h4>
+          <p className="text-xs text-slate-500">Synoptic forecast, wind signals, and rainfall observations</p>
         </div>
         <div className="flex items-center gap-3">
-          <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : status === 'IN_PROGRESS' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>
-            {status.replace('_', ' ')}
+          <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase ${sectionStatus === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : sectionStatus === 'IN_PROGRESS' ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-600'}`}>
+            {sectionStatus.replace('_', ' ')}
           </span>
           {canEdit && (
             <div className="flex gap-2">
-              <button type="button" onClick={() => handleSave('IN_PROGRESS')} disabled={saving} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold">
-                {saving ? 'Saving...' : 'Save Draft'}
+              <button type="button" onClick={() => handleSave('IN_PROGRESS')} disabled={saving} className="rounded bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200">
+                {saving ? 'Saving...' : 'Save draft'}
               </button>
-              <button type="button" onClick={() => handleSave('COMPLETED')} disabled={saving} className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs font-semibold shadow-sm">
-                Submit for Review
+              <button type="button" onClick={() => handleSave('COMPLETED')} disabled={saving} className="rounded bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-blue-700">
+                Submit for review
               </button>
             </div>
           )}
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Bulletin #</label>
-            <input type="text" placeholder="e.g. TC Tropical Cyclone Bulletin #4" disabled={!canEdit} value={bulletinNum} onChange={(e) => setBulletinNum(e.target.value)} className="w-full border rounded-lg p-2 text-xs" />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Signal Level</label>
-            <select disabled={!canEdit} value={signalLevel} onChange={(e) => setSignalLevel(e.target.value)} className="w-full border rounded-lg p-2 text-xs bg-white font-medium">
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <label>
+            <span className="text-xs font-semibold text-slate-700">Bulletin number</span>
+            <input
+              type="text"
+              disabled={!canEdit}
+              placeholder="e.g. 05"
+              value={bulletinNum}
+              onChange={(event) => setBulletinNum(event.target.value)}
+              className={FIELD_CLASS}
+            />
+          </label>
+          <label>
+            <span className="text-xs font-semibold text-slate-700">Wind signal level</span>
+            <select
+              disabled={!canEdit}
+              value={signalLevel}
+              onChange={(event) => setSignalLevel(event.target.value)}
+              className={FIELD_CLASS}
+            >
               <option value="None">None</option>
-              <option value="Signal #1">Signal #1</option>
-              <option value="Signal #2">Signal #2</option>
-              <option value="Signal #3">Signal #3</option>
-              <option value="Signal #4">Signal #4</option>
+              <option value="Signal No. 1">Signal No. 1</option>
+              <option value="Signal No. 2">Signal No. 2</option>
+              <option value="Signal No. 3">Signal No. 3</option>
+              <option value="Signal No. 4">Signal No. 4</option>
             </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">24-Hour Rainfall Volume</label>
-            <input type="text" placeholder="e.g. 145.2 mm (Intense)" disabled={!canEdit} value={rainfall24h} onChange={(e) => setRainfall24h(e.target.value)} className="w-full border rounded-lg p-2 text-xs" />
-          </div>
+          </label>
+          <label>
+            <span className="text-xs font-semibold text-slate-700">24-hour rainfall</span>
+            <input
+              type="text"
+              disabled={!canEdit}
+              placeholder="e.g. 120 mm"
+              value={rainfall24h}
+              onChange={(event) => setRainfall24h(event.target.value)}
+              className={FIELD_CLASS}
+            />
+          </label>
         </div>
-
-        <div>
-          <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Synoptic Weather Forecast & Meteorological Summary</label>
-          <textarea rows={4} placeholder="PAGASA Doppler radar indicates continuous heavy rains over Agusan River basin..." disabled={!canEdit} value={forecast} onChange={(e) => setForecast(e.target.value)} className="w-full border rounded-lg p-2.5 text-xs outline-none focus:ring-1 focus:ring-blue-500" />
-        </div>
+        <label className="block">
+          <span className="text-xs font-semibold text-slate-700">Forecast</span>
+          <textarea
+            rows={3}
+            disabled={!canEdit}
+            placeholder="Synoptic situation and forecast discussion..."
+            value={forecast}
+            onChange={(event) => setForecast(event.target.value)}
+            className={FIELD_CLASS}
+          />
+        </label>
       </div>
     </div>
   );
